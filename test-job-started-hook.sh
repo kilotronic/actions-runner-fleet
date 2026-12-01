@@ -91,8 +91,8 @@ EOS
   # the grant scenario — which is how this test failed the first time it ran.
   # bash and env are themselves PATH-resolved: the hook is run via `bash` and
   # the stubs carry `#!/usr/bin/env bash` shebangs.
-  # mkdir/find: the job-temp create and wipe (see the job-tmp scenarios).
-  for tool in bash env dirname sleep tail mkdir find; do
+  # mkdir/chmod/find: the job-temp create and wipe (see the job-tmp scenarios).
+  for tool in bash env dirname sleep tail mkdir chmod find; do
     ln -sf "$(command -v "$tool")" "$sb/bin/$tool"
   done
 
@@ -143,6 +143,9 @@ EOS
   echo "$sb"
 }
 
+# Both hooks run under `bash -e`, as the runner starts them: a failing command
+# the hook does not guard fails the job that just finished.
+#
 # _run <sandbox> — invoke the hook against the sandbox bin ALONE. The PATH is
 # identical in every scenario, so `absent` differs from `grant` only by the
 # stub's presence, which is the whole point of the assertion.
@@ -150,7 +153,7 @@ _run() {
   local sb=$1 rt=""
   [[ -f "$sb/state/rt" ]] && rt=orbstack
   CONTAINER_RUNTIME="$rt" PATH="$sb/bin" \
-    bash "$sb/hooks/job-started.sh" >"$sb/out" 2>"$sb/err"
+    bash -e "$sb/hooks/job-started.sh" >"$sb/out" 2>"$sb/err"
   echo $? >"$sb/rc"
 }
 
@@ -163,7 +166,7 @@ _run() {
 _run_completed() {
   local sb=$1
   HOME="$sb" PATH="$sb/bin" \
-    bash "$sb/hooks/job-completed.sh" >"$sb/out" 2>"$sb/err"
+    bash -e "$sb/hooks/job-completed.sh" >"$sb/out" 2>"$sb/err"
   echo $? >"$sb/rc"
 }
 
@@ -317,6 +320,31 @@ _assert job-tmp "[[ -d $SB/actions-runner/app-1/_tmp ]]" "job-completed keeps th
 _assert job-tmp "! [[ -e $SB/actions-runner/app-1/_tmp/cache.bin ]]" "removes leftover files"
 _assert job-tmp "! [[ -e $SB/actions-runner/app-1/_tmp/leftover ]]" "removes leftover dirs"
 
+# 13a. A read-only folder goes too. A test that locks a folder (mode 0500) and
+#      is killed before it unlocks leaves one behind; `find -delete` cannot
+#      empty it, and its failure under `bash -e` then failed every later job on
+#      that runner until someone removed the folder by hand.
+SB=$(_sandbox grant none)
+mkdir -p "$SB/actions-runner/app-1/_tmp/spec/locked"
+touch "$SB/actions-runner/app-1/_tmp/spec/locked/f"
+chmod 500 "$SB/actions-runner/app-1/_tmp/spec/locked"
+TMPDIR="$SB/actions-runner/app-1/_tmp" _run_completed "$SB"
+_assert job-tmp-locked "[[ \$(cat $SB/rc) == 0 ]]" "a read-only leftover does not fail the job"
+_assert job-tmp-locked "! [[ -e $SB/actions-runner/app-1/_tmp/spec ]]" "removes the read-only leftover"
+_assert job-tmp-locked "[[ -d $SB/actions-runner/app-1/_tmp ]]" "keeps the dir"
+chmod -R u+rwX "$SB/actions-runner"
+
+# 13b. What the wipe still cannot remove (another user's file, say) stays and
+#      never fails the job.
+SB=$(_sandbox grant none)
+mkdir -p "$SB/actions-runner/app-1/_tmp"
+rm -f "$SB/bin/find"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$SB/bin/find"
+chmod +x "$SB/bin/find"
+TMPDIR="$SB/actions-runner/app-1/_tmp" _run_completed "$SB"
+_assert job-tmp-locked "[[ \$(cat $SB/rc) == 0 ]]" "a wipe that fails does not fail the job"
+_assert job-tmp-locked "! [[ -s $SB/err ]]" "and is silent"
+
 # 14. A TMPDIR outside the runner base is NOT wiped — the guard that keeps this
 #     hook from deleting something that merely happens to be the ambient TMPDIR.
 SB=$(_sandbox grant none)
@@ -343,14 +371,18 @@ _assert job-tmp-guard "[[ \$(cat $SB/rc) == 0 ]]" "exits 0 with TMPDIR unset"
 #     /tmp. (It did exactly that, once.) Asserting that `find` was never
 #     INVOKED tests the guard directly and cannot damage the host.
 SB=$(_sandbox grant none)
-cat >"$SB/bin/find" <<EOS
+# Remove the sandbox's links first: writing through one would write the real tool.
+for tool in find chmod; do
+  rm -f "$SB/bin/$tool"
+  cat >"$SB/bin/$tool" <<EOS
 #!/usr/bin/env bash
-echo "\$*" >> "$SB/state/find-calls"
+echo "$tool \$*" >> "$SB/state/find-calls"
 EOS
-chmod +x "$SB/bin/find"
+  chmod +x "$SB/bin/$tool"
+done
 : >"$SB/state/find-calls"
 TMPDIR=/tmp _run_completed "$SB"
-_assert job-tmp-guard "! [[ -s $SB/state/find-calls ]]" "refuses /tmp outright — no delete even attempted"
+_assert job-tmp-guard "! [[ -s $SB/state/find-calls ]]" "refuses /tmp outright — no unlock or delete even attempted"
 _assert job-tmp-guard "[[ \$(cat $SB/rc) == 0 ]]" "exits 0"
 
 if [[ $FAILURES -gt 0 ]]; then
