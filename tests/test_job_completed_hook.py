@@ -325,3 +325,32 @@ def test_no_inhibitor_on_this_host_is_silent(tmp_path):
     hook, bindir, home, _ = _sandbox(tmp_path, fleet_host=False)
     r = _run(hook, bindir, home)
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_a_locked_leftover_in_tmp_neither_fails_the_hook_nor_survives(tmp_path):
+    """A job killed mid-test left a 0o500 folder in its runner's _tmp; the
+    runner runs this hook under `bash -e`, so the failed delete failed every
+    later job on that runner until the folder was removed by hand."""
+    hook, bindir, home, _ = _sandbox(tmp_path, fleet_host=False)
+    for tool in ("find", "chmod"):
+        (bindir / tool).symlink_to(shutil.which(tool))
+    tmpdir = home / "actions-runner" / "runner-1" / "_tmp"
+    locked = tmpdir / "locked"
+    locked.mkdir(parents=True)
+    (locked / "file").write_text("x")
+    locked.chmod(0o500)
+    try:
+        r = subprocess.run(
+            [BASH, "-e", str(hook)],
+            env={"PATH": str(bindir), "HOME": str(home), "TMPDIR": str(tmpdir)},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    finally:
+        if locked.exists():
+            locked.chmod(0o700)
+    assert r.returncode == 0, r.stderr
+    assert tmpdir.is_dir()
+    assert list(tmpdir.iterdir()) == []

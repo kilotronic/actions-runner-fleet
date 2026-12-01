@@ -32,7 +32,12 @@ HOOKS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # go too and the dir itself stays.
 case "${TMPDIR:-}" in
   "$HOME"/actions-runner/*/_tmp)
-    [[ -d "$TMPDIR" ]] && find "$TMPDIR" -mindepth 1 -delete 2>/dev/null
+    # A job killed mid-test can leave a read-only folder; unlock it so it goes,
+    # and never let a failed delete fail the hook (and with it the next job).
+    if [[ -d "$TMPDIR" ]]; then
+      chmod -R u+rwX "$TMPDIR" 2>/dev/null || true
+      find "$TMPDIR" -mindepth 1 -delete 2>/dev/null || true
+    fi
     ;;
 esac
 
