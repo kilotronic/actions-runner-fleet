@@ -30,9 +30,17 @@ HOOKS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # runner's own `_tmp` under this user's runner base; anything else — including a
 # bare /tmp — is left alone. `find -delete` rather than a glob so hidden entries
 # go too and the dir itself stays.
+#
+# The runner starts this hook with `bash -e`, so a wipe that fails would fail the
+# job that just finished, and every later job on this runner. Unlock first: a
+# job killed mid-test can leave a read-only folder `find` cannot empty. What
+# still will not go stays; the next job's wipe tries again.
 case "${TMPDIR:-}" in
   "$HOME"/actions-runner/*/_tmp)
-    [[ -d "$TMPDIR" ]] && find "$TMPDIR" -mindepth 1 -delete 2>/dev/null
+    if [[ -d "$TMPDIR" ]]; then
+      chmod -R u+rwX "$TMPDIR" 2>/dev/null || true
+      find "$TMPDIR" -mindepth 1 -delete 2>/dev/null || true
+    fi
     ;;
 esac
 
