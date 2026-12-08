@@ -146,6 +146,28 @@ def test_the_unit_template_carries_the_settings_the_old_one_lacked() -> None:
     assert "KillMode=process" not in body
 
 
+def test_the_mac_listener_holds_sleep_off_for_its_whole_life() -> None:
+    """A job hook's hold ends with the job, so it cannot cover the gap between jobs.
+
+    A Mac that sleeps in that gap loses the job GitHub has just assigned.
+    """
+    import plistlib
+
+    rendered = apply.render_template(
+        PLIST_TPL,
+        LABEL="com.github.actions-runner.app-1",
+        RUNNER_DIR="/Users/u/actions-runner/app-1",
+        BASE_DIR="/Users/u/actions-runner",
+        HOME="/Users/u",
+    )
+    args = plistlib.loads(rendered.encode())["ProgramArguments"]
+    assert args == [
+        "/usr/bin/caffeinate",
+        "-s",
+        "/Users/u/actions-runner/app-1/run.sh",
+    ]
+
+
 # ── drift detection ──────────────────────────────────────────────────────────
 
 

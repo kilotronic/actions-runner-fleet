@@ -4,7 +4,7 @@ has been on battery for too long.
 
 GitHub will assign work to any connected listener. A lid-closed laptop can
 still receive jobs (Power Nap keeps the long-poll alive) and then run them
-throttled or asleep. So can one left unplugged: the job hooks' `caffeinate -s`
+throttled or asleep. So can one left unplugged: the listener's `caffeinate -s`
 holds sleep off only on AC power, so on battery it sleeps mid-job. The one
 lever a host controls is whether the listener is connected — a stopped service
 goes *offline* and GitHub routes elsewhere (or queues the job if nothing is
