@@ -44,6 +44,15 @@ COMPLETED_HOOK="$REPO/hooks/job-completed.sh"
 SIDECAR_LIB="$REPO/hooks/_sidecars.sh"
 FAILURES=0
 
+# The systemd branch runs `tail --pid`, which only GNU tail has: Linux's
+# default, `gtail` from coreutils on a Mac. With BSD tail every grant case
+# reads as a refused inhibitor.
+GNU_TAIL="$(command -v gtail || command -v tail)"
+if ! "$GNU_TAIL" --pid=$$ -n0 /dev/null >/dev/null 2>&1; then
+  echo "needs GNU tail for tail --pid (on macOS: brew install coreutils)" >&2
+  exit 1
+fi
+
 # The list under test, read from the source of truth.
 # shellcheck source=hooks/_sidecars.sh
 . "$SIDECAR_LIB"
@@ -92,9 +101,10 @@ EOS
   # bash and env are themselves PATH-resolved: the hook is run via `bash` and
   # the stubs carry `#!/usr/bin/env bash` shebangs.
   # mkdir/chmod/find: the job-temp create and wipe (see the job-tmp scenarios).
-  for tool in bash env dirname sleep tail mkdir chmod find; do
+  for tool in bash env dirname sleep mkdir chmod find; do
     ln -sf "$(command -v "$tool")" "$sb/bin/$tool"
   done
+  ln -sf "$GNU_TAIL" "$sb/bin/tail"
 
   cp "$HOOK" "$sb/hooks/job-started.sh"
   cp "$COMPLETED_HOOK" "$sb/hooks/job-completed.sh"
