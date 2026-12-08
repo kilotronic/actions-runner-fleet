@@ -8,8 +8,16 @@
     <key>WorkingDirectory</key>
     <string>@RUNNER_DIR@</string>
 
+    <!-- caffeinate -s holds system sleep off on AC power for as long as the
+         listener runs, not just during a job: a job hook's hold ends with its
+         job, and a Mac that slept in that second lost the next job GitHub had
+         just assigned (2026-12-07). On battery it holds nothing, as before.
+         caffeinate forks the hold and execs run.sh, so launchd still signals
+         run.sh directly and a bootout ends both. -->
     <key>ProgramArguments</key>
     <array>
+        <string>/usr/bin/caffeinate</string>
+        <string>-s</string>
         <string>@RUNNER_DIR@/run.sh</string>
     </array>
 

@@ -179,8 +179,9 @@ any job sounds) is never touched.
 
 A laptop runner keeps receiving jobs when it should not. With the lid closed,
 Power Nap keeps the listener's long-poll alive, so GitHub still assigns it
-work. Unplugged, it can sleep mid-job: the job hooks' `caffeinate -s` holds
-system sleep off only on AC power. Either way the job ends `cancelled` or
+work. Unplugged, it can sleep mid-job: each listener runs under
+`caffeinate -s` (the launchd plist), which holds system sleep off only on
+AC power. Either way the job ends `cancelled` or
 `failure`, with a step that never finished.
 
 `lid-watchdog.py` stops a laptop's **idle** listeners, so they go offline and
