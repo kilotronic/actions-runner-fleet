@@ -85,12 +85,18 @@ def upsert_env(text: str, updates: dict) -> str | None:
     return "\n".join(lines) + "\n"
 
 
+def runner_labels(host_labels, repo_labels) -> tuple[str, ...]:
+    """A main runner's custom labels: the host's, then its repo's own. Pure."""
+    return tuple(dict.fromkeys([*host_labels, *repo_labels]))
+
+
 def runner_env_updates(
     dirname: str,
     ci_slots: int,
     e2e_workers: int | None,
     gated: bool,
     pool: bool = False,
+    repo_env: dict | None = None,
 ) -> dict:
     """The .env keys apply.py converges into one runner. Pure.
 
@@ -109,8 +115,14 @@ def runner_env_updates(
 
     A label-only pool's runner gets CONTAINER_RUNTIME=none, job-started.sh's
     override: its light jobs never need the host's OrbStack check.
+
+    repo_env is the repo's own keys (runners.toml `[repos."o/r"] env`), for
+    its main runners only, with `{dir}` replaced by the runner's directory.
     """
     updates: dict[str, str | None] = {"TMPDIR": str(RUNNER_BASE / dirname / "_tmp")}
+    if not pool:
+        for key, value in (repo_env or {}).items():
+            updates[key] = value.replace("{dir}", str(RUNNER_BASE / dirname))
     if pool:
         updates["CONTAINER_RUNTIME"] = "none"
     if gated:
@@ -794,6 +806,7 @@ def install_runners(
     work_root: str | None = None,
     extra_labels: tuple[str, ...] = (),
     pool: str | None = None,
+    repo_env: dict | None = None,
 ) -> bool:
     """Fill a shortfall via the existing installer (idempotent: skips existing dirs).
 
@@ -807,6 +820,10 @@ def install_runners(
 
     With `pool`, exports POOL_LABEL instead, and none of the host's budget or
     labels: a pool runner takes no CI slot, and registers with its label alone.
+
+    Exports EXTRA_ENV (KEY=value lines, `{dir}` left for the installer to fill
+    with each runner's directory) so a new main runner's first job already has
+    its repo's .env keys.
     """
     suffix = "" if IS_MAC else "-linux"
     cmd = [str(SCRIPT_DIR / f"install{suffix}.sh"), repo, str(desired)]
@@ -821,6 +838,7 @@ def install_runners(
         "EXTRA_LABELS",
         "POOL_LABEL",
         "WORK_ROOT",
+        "EXTRA_ENV",
     )
     if pool is not None:
         exports = {"POOL_LABEL": pool}
@@ -830,6 +848,8 @@ def install_runners(
             exports["E2E_WORKERS_OVERRIDE"] = str(e2e_workers)
         if extra_labels:
             exports["EXTRA_LABELS"] = ",".join(extra_labels)
+        if repo_env:
+            exports["EXTRA_ENV"] = "\n".join(f"{k}={v}" for k, v in repo_env.items())
     if work_root:
         exports["WORK_ROOT"] = work_root
     env = {k: v for k, v in os.environ.items() if k not in managed} | exports
@@ -1174,6 +1194,8 @@ def main() -> int:
 
     for repo, pool, D, local_dirs in targets:
         repo_name = repo.split("/")[-1]
+        settings = host_cfg.repo(repo)
+        labels = runner_labels(extra_labels, settings.labels)
         tag = repo if pool is None else f"{repo} pool {pool}"
         # Label-only pools are never clamped: they take no CI slot.
         clamped = False
@@ -1243,6 +1265,7 @@ def main() -> int:
                     e2e_workers,
                     pool is None and repo_name in gated,
                     pool=pool is not None,
+                    repo_env=settings.env,
                 ),
             )
             if new_text is not None:
@@ -1263,7 +1286,7 @@ def main() -> int:
         # --dry-run, which must not mutate anything.
         labels_added = 0
         if not args.dry_run and pool is None:
-            labels_added = converge_labels(repo, gh, extra_labels)
+            labels_added = converge_labels(repo, gh, labels)
 
         acted = (
             plan.deferred_busy
@@ -1311,10 +1334,10 @@ def main() -> int:
             continue
 
         for dn in plan.to_reregister:
-            if not reregister(repo, dn, host, work_root, extra_labels, pool):
+            if not reregister(repo, dn, host, work_root, labels, pool):
                 failed += 1
         if plan.to_install and not install_runners(
-            repo, D, ci_slots, e2e_workers, work_root, extra_labels, pool
+            repo, D, ci_slots, e2e_workers, work_root, labels, pool, settings.env
         ):
             failed += 1
         for dn in plan.to_remove:

@@ -28,8 +28,44 @@ HostConfig = namedtuple(
         "container_runtime",
         "slot_gated_repos",
         "pools",
+        "repos",
     ],
+    defaults=({},),
 )
+
+
+class _HostConfig(HostConfig):
+    __slots__ = ()
+
+    def repo(self, repo: str) -> "RepoSettings":
+        """This repo's own labels and .env keys; empty when it has none."""
+        return self.repos.get(repo, RepoSettings((), {}))
+
+
+# A repo's own settings, from runners.toml's `[repos."owner/repo"]`: extra
+# GitHub labels and extra .env keys for its main runners on every host (never
+# its label-only pools). `{dir}` in an env value is the runner's own directory.
+RepoSettings = namedtuple("RepoSettings", ["labels", "env"])
+
+# .env keys the fleet tool writes itself; a repo may not set them.
+MANAGED_ENV = frozenset(
+    {
+        "TMPDIR",
+        "CI_SLOTS",
+        "E2E_WORKERS_OVERRIDE",
+        "CONTAINER_RUNTIME",
+        "CI_PG_PORT",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+        "LANG",
+        "RUNNER_WORK_MOUNT",
+        # The hooks find their files and the runner's _tmp through these.
+        "HOME",
+        "PATH",
+        "USER",
+    }
+)
+_ENV_KEY_RE = r"^[A-Z_][A-Z0-9_]*$"
+_LABEL_RE = r"^[\w.-]+$"
 
 CONTAINER_RUNTIMES = frozenset({"orbstack"})
 
@@ -129,7 +165,7 @@ def load_host(config_path: Path, host: str) -> HostConfig:
     labels = entry.pop("labels", None)
     if labels is not None and (
         not isinstance(labels, list)
-        or not all(isinstance(x, str) and re.match(r"^[\w.-]+$", x) for x in labels)
+        or not all(isinstance(x, str) and re.match(_LABEL_RE, x) for x in labels)
     ):
         raise SystemExit(
             f"error: labels for host '{host}' must be a list of simple label "
@@ -150,7 +186,8 @@ def load_host(config_path: Path, host: str) -> HostConfig:
             )
 
     entry.pop("ollama_serve", None)
-    pools = _parse_pools(entry.pop("pools", None), host, entry, hosts)
+    repos = _parse_repos(cfg.get("repos"))
+    pools = _parse_pools(entry.pop("pools", None), host, entry, hosts, repos)
 
     out: dict[str, int] = {}
     for repo, count in entry.items():
@@ -162,7 +199,7 @@ def load_host(config_path: Path, host: str) -> HostConfig:
             raise SystemExit(f"error: repo '{repo}' must be in owner/repo form")
         out[repo] = count
 
-    return HostConfig(
+    return _HostConfig(
         counts=out,
         ci_slots=ci_slots,
         e2e_workers=e2e_workers,
@@ -171,11 +208,62 @@ def load_host(config_path: Path, host: str) -> HostConfig:
         container_runtime=container_runtime,
         slot_gated_repos=slot_gated_repos,
         pools=pools,
+        repos=repos,
     )
 
 
+def _parse_repos(raw) -> dict[str, RepoSettings]:
+    """{owner/repo: RepoSettings} from the top-level `repos` table."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise SystemExit(
+            f"error: repos must be a table of owner/repo tables, got {raw!r}"
+        )
+    out: dict[str, RepoSettings] = {}
+    for repo, table in raw.items():
+        where = f'repos."{repo}"'
+        if not re.match(_REPO_RE, repo):
+            raise SystemExit(f"error: {where} must be in owner/repo form")
+        if not isinstance(table, dict):
+            raise SystemExit(f"error: {where} must be a table, got {table!r}")
+        unknown = set(table) - {"labels", "env"}
+        if unknown:
+            raise SystemExit(
+                f"error: {where}: unknown key(s) {', '.join(sorted(unknown))} "
+                "(expected labels, env)"
+            )
+        labels = table.get("labels", [])
+        if not isinstance(labels, list) or not all(
+            isinstance(x, str) and re.match(_LABEL_RE, x) for x in labels
+        ):
+            raise SystemExit(
+                f"error: {where}: labels must be a list of simple label strings, "
+                f"got {labels!r}"
+            )
+        env = table.get("env", {})
+        if not isinstance(env, dict):
+            raise SystemExit(f"error: {where}: env must be a table, got {env!r}")
+        for key, value in env.items():
+            if not re.match(_ENV_KEY_RE, key):
+                raise SystemExit(
+                    f"error: {where}: env key '{key}' must be upper case letters, "
+                    "digits and '_'"
+                )
+            if key in MANAGED_ENV or key.startswith("ACTIONS_RUNNER_"):
+                raise SystemExit(
+                    f"error: {where}: env key '{key}' is managed by the fleet tool"
+                )
+            if not isinstance(value, str) or "\n" in value:
+                raise SystemExit(
+                    f"error: {where}: env {key} must be a one-line string, got {value!r}"
+                )
+        out[repo] = RepoSettings(labels=tuple(labels), env=dict(env))
+    return out
+
+
 def _parse_pools(
-    raw, host: str, repo_counts: dict, hosts: dict
+    raw, host: str, repo_counts: dict, hosts: dict, repos: dict | None = None
 ) -> dict[str, dict[str, int]]:
     """{owner/repo: {label: count}} from a host's `pools` table.
 
@@ -198,7 +286,7 @@ def _parse_pools(
         if isinstance(h, dict) and isinstance(h.get("labels"), list)
         for lbl in h["labels"]
         if isinstance(lbl, str)
-    }
+    } | {lbl.lower() for settings in (repos or {}).values() for lbl in settings.labels}
     main_stems = {r.split("/")[-1].lower() for r in [*repo_counts, *raw]}
     pool_stems: set[str] = set()
     out: dict[str, dict[str, int]] = {}
@@ -222,8 +310,8 @@ def _parse_pools(
                 )
             if label.lower() in host_labels:
                 raise SystemExit(
-                    f"error: {where}: {repo} label '{label}' is also in a host's "
-                    "labels, so ordinary runners would take its jobs"
+                    f"error: {where}: {repo} label '{label}' is also in a host's or "
+                    "a repo's labels, so ordinary runners would take its jobs"
                 )
             if not isinstance(count, int) or isinstance(count, bool) or count < 0:
                 raise SystemExit(
