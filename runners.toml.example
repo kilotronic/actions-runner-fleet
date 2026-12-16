@@ -25,3 +25,9 @@ gate = 1
 ci_slots = 2
 ollama_serve = true  # opt-in: publish local ollama to the tailnet via tailscale serve
 "acme/app" = 2
+
+# A repo's own labels and .env keys, for its main runners on every host.
+# {dir} is the runner's directory; {dir}/_tmp is emptied after every job.
+[repos."acme/app"]
+labels = ["fly"]
+env = { AZURE_CONFIG_DIR = "{dir}/_tmp/azure" }

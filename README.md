@@ -63,11 +63,35 @@ like the repo's main runners (idle-guarded removal, the removal cap,
   that is shut or on battery is no place for a job of any size.
 
 A label starts with a letter, must not be a runner default label
-(`self-hosted`, `linux`, `x64`, ...) or appear in any host's `labels`, and its
+(`self-hosted`, `linux`, `x64`, ...) or appear in any host's or repo's `labels`, and its
 `<repo>-<label>` must not be another repo's name on the host. Drop a pool (or
 set it to `0`) to drain it. Add the `pools` key only once every host listing
 it runs a kit that knows it: an older `apply.py` rejects the whole host entry
 and stops converging that host until its checkout updates.
+
+### A repo's own labels and `.env`
+
+A repo can give its main runners, on every host that runs them, extra labels
+and extra `.env` keys, for jobs that need something only that repo asks for
+(another runner pool's label, its own sign-in folders):
+
+```toml
+[repos."acme/app"]
+labels = ["fly"]
+env = { AZURE_CONFIG_DIR = "{dir}/_tmp/azure", DOCKER_CONFIG = "{dir}/_tmp/docker" }
+```
+
+`{dir}` is the runner's own directory. A folder under `{dir}/_tmp` is emptied
+after every job by the job-completed hook, so a sign-in kept there lasts one
+job. The labels are added to the host's `labels`, at install, re-register and
+on runners already registered; the keys are written at install and converged
+into installed runners' `.env` (restarting idle ones), as `TMPDIR` is. Label-only
+pools get neither. A pool's label may not be one of a repo's labels. Keys the
+kit writes itself or its hooks rely on (`TMPDIR`, `CI_SLOTS`, `HOME`, `PATH`,
+`ACTIONS_RUNNER_*`, ...) are refused. Removing a label leaves it on runners
+already registered, as with host labels; remove it there by hand.
+Removing a key from `env` leaves it in installed runners' `.env`; delete it
+there by hand. A kit too old to know `repos` ignores the table.
 
 `ollama_serve = true` on a host publishes that box's local ollama
 (127.0.0.1:11434) to the tailnet via `tailscale serve`. Dropping the key tears

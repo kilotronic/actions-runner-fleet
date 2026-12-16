@@ -301,6 +301,11 @@ ENV
   # existed BEFORE this install, so a runner added this pass would otherwise
   # spend its first jobs on the shared /tmp — the very thing being avoided.
   echo "TMPDIR=$RUNNER_DIR/_tmp" >>"$RUNNER_DIR/.env"
+  # The repo's own .env keys (EXTRA_ENV, from runners.toml's [repos."o/r"] env
+  # via apply.py), with {dir} as this runner's directory.
+  if [[ -n "${EXTRA_ENV:-}" ]]; then
+    printf '%s\n' "${EXTRA_ENV//\{dir\}/$RUNNER_DIR}" >>"$RUNNER_DIR/.env"
+  fi
   # A pool's light jobs skip job-started.sh's OrbStack check (its
   # CONTAINER_RUNTIME override), as apply.py's runner_env_updates converges.
   if [[ -n "${POOL_LABEL:-}" ]]; then

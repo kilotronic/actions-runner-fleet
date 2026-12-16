@@ -171,3 +171,74 @@ def test_pool_dirs_that_would_collide_with_another_repos_exit(tmp_path):
             '[hosts.box.pools."acme/app"]\ngate = 1\n',
             head='[hosts.box]\n"acme/app" = 1\n"acme/app-gate" = 1\n',
         )
+
+
+# ── Per-repo labels and .env ──────────────────────────────────────────────────
+
+
+def _repos(tmp_path, repos_toml, host='[hosts.box]\n"acme/app" = 1\n'):
+    p = tmp_path / "runners.toml"
+    p.write_text(host + repos_toml, encoding="utf-8")
+    return fleet_config.load_host(p, "box")
+
+
+def test_repo_labels_and_env_parsed(tmp_path):
+    host = _repos(
+        tmp_path,
+        '[repos."acme/app"]\nlabels = ["fly"]\n'
+        'env = { AZURE_CONFIG_DIR = "{dir}/_tmp/azure" }\n',
+    )
+    assert host.repos == {
+        "acme/app": fleet_config.RepoSettings(
+            labels=("fly",), env={"AZURE_CONFIG_DIR": "{dir}/_tmp/azure"}
+        )
+    }
+    # Not a runner count.
+    assert host.counts == {"acme/app": 1}
+
+
+def test_repos_default_empty(tmp_path):
+    assert _repos(tmp_path, "").repos == {}
+
+
+def test_repo_settings_for_an_unlisted_repo_are_empty(tmp_path):
+    host = _repos(tmp_path, "")
+    assert host.repo("acme/app") == fleet_config.RepoSettings((), {})
+
+
+@pytest.mark.parametrize(
+    "repos_toml, match",
+    [
+        ('[repos.app]\nlabels = ["fly"]\n', "owner/repo"),
+        ('[repos."acme/app"]\nlabels = "fly"\n', "labels"),
+        ('[repos."acme/app"]\nlabels = ["has space"]\n', "labels"),
+        ('[repos."acme/app"]\nunknown = 1\n', "unknown"),
+        ('[repos."acme/app"]\nenv = { lower = "x" }\n', "env"),
+        ('[repos."acme/app"]\nenv = { A = 1 }\n', "env"),
+        ('[repos."acme/app"]\nenv = { A = "two\\nlines" }\n', "env"),
+        # Keys the fleet tool manages itself.
+        ('[repos."acme/app"]\nenv = { TMPDIR = "/x" }\n', "managed"),
+        ('[repos."acme/app"]\nenv = { CI_SLOTS = "9" }\n', "managed"),
+        ('[repos."acme/app"]\nenv = { HOME = "/x" }\n', "managed"),
+        ('[repos."acme/app"]\nenv = { PATH = "/x" }\n', "managed"),
+        ('[repos."acme/app"]\nenv = { USER = "/x" }\n', "managed"),
+        ('[repos."acme/app"]\nenv = { RUNNER_WORK_MOUNT = "/x" }\n', "managed"),
+        (
+            '[repos."acme/app"]\nenv = { ACTIONS_RUNNER_HOOK_JOB_STARTED = "/x" }\n',
+            "managed",
+        ),
+    ],
+)
+def test_bad_repo_settings_exit(tmp_path, repos_toml, match):
+    with pytest.raises(SystemExit, match=match):
+        _repos(tmp_path, repos_toml)
+
+
+def test_pool_label_used_as_a_repos_label_exits(tmp_path):
+    # A pool's label on ordinary runners would hand them the pool's jobs.
+    with pytest.raises(SystemExit, match="labels"):
+        _pools(
+            tmp_path,
+            '[hosts.box.pools."acme/app"]\nfly = 1\n',
+            extra='[repos."acme/app"]\nlabels = ["fly"]\n',
+        )

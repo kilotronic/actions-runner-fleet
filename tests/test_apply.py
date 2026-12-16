@@ -1308,6 +1308,63 @@ class PoolReregisterTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--name") + 1], "host-a-app-gate-1")
 
 
+class RepoSettingsTest(unittest.TestCase):
+    """A repo's own labels and .env keys (runners.toml `[repos."o/r"]`) reach
+    that repo's main runners on every path: install, re-register, and the .env
+    convergence of runners already installed. `{dir}` is the runner's own dir."""
+
+    def test_repo_env_is_converged_with_dir_expanded(self):
+        updates = apply.runner_env_updates(
+            "app-1",
+            2,
+            None,
+            gated=False,
+            repo_env={"AZURE_CONFIG_DIR": "{dir}/_tmp/azure"},
+        )
+        self.assertEqual(
+            updates["AZURE_CONFIG_DIR"],
+            str(apply.RUNNER_BASE / "app-1") + "/_tmp/azure",
+        )
+
+    def test_repo_env_never_reaches_a_pool_runner(self):
+        updates = apply.runner_env_updates(
+            "app-gate-1", 2, None, gated=False, pool=True, repo_env={"A": "b"}
+        )
+        self.assertNotIn("A", updates)
+
+    def test_install_exports_repo_env_for_the_installer(self):
+        with (
+            mock.patch.object(apply.subprocess, "call", return_value=0) as call,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            apply.install_runners(
+                "o/app", 1, 4, None, repo_env={"A": "{dir}/a", "B": "b"}
+            )
+        self.assertEqual(call.call_args.kwargs["env"]["EXTRA_ENV"], "A={dir}/a\nB=b")
+
+    def test_install_never_inherits_extra_env(self):
+        with (
+            mock.patch.dict(apply.os.environ, {"EXTRA_ENV": "STALE=1"}),
+            mock.patch.object(apply.subprocess, "call", return_value=0) as call,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            apply.install_runners("o/app", 1, 4, None)
+        self.assertNotIn("EXTRA_ENV", call.call_args.kwargs["env"])
+
+    def test_pool_install_gets_no_repo_env(self):
+        with (
+            mock.patch.object(apply.subprocess, "call", return_value=0) as call,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            apply.install_runners("o/app", 1, 4, None, pool="gate", repo_env={"A": "b"})
+        self.assertNotIn("EXTRA_ENV", call.call_args.kwargs["env"])
+
+    def test_runner_labels_are_the_hosts_then_the_repos(self):
+        self.assertEqual(
+            apply.runner_labels(("bigmem",), ("fly", "bigmem")), ("bigmem", "fly")
+        )
+
+
 class PoolEnvUpdatesTest(unittest.TestCase):
     """A pool job is light and never needs containers, so its runner opts out of
     the job-started OrbStack check through the hook's CONTAINER_RUNTIME override."""
