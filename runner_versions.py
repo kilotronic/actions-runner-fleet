@@ -23,12 +23,13 @@ What stays:
   - the pinned version (_runner_version.sh): the installers' next install;
   - every version a runner runs (the version its bin symlink names);
   - in a runner's own directory, every version newer than its live one: a
-    self-update unpacks it there before switching to it;
+    self-update unpacks it there before switching to it (an older copy of the
+    pinned version there goes: installs read only the cache and the shared
+    externals);
   - a .shared-externals-<version> any directory's externals symlink still
     points at, runner or not;
-  - anything a running process has open (Linux: /proc; macOS: lsof). On macOS
-    a self-updated runner's service keeps running its node from the old
-    externals until it restarts;
+  - anything a running process has open (Linux: /proc; macOS: lsof), such as
+    an old listener still exiting just after its runner updated itself;
   - everything in a busy runner's directory (runner_fleet.is_busy), and in a
     runner directory whose bin is not a bin.<version> symlink (never updated,
     or an update between moving bin and linking it), where the live version is
@@ -36,7 +37,7 @@ What stays:
 
 The checks run only when there is something to remove, so a tick with nothing
 to do costs a directory listing. A failed busy or open-file check removes
-nothing. Symlinks are never followed. One line per removal; silent otherwise.
+nothing and logs one line saying so. Symlinks are never followed. One line per removal; silent otherwise.
 
 Usage:
     ./runner_versions.py             # remove; prints only what it removed
@@ -108,7 +109,9 @@ def candidates(base_dir, pinned):
     base = Path(base_dir)
     if not pinned or not base.is_dir():
         return []
-    subdirs = [d for d in sorted(base.iterdir()) if d.is_dir() and not d.is_symlink()]
+    # Symlinked directories count for what is in use, but nothing inside one
+    # is ever removed.
+    subdirs = [d for d in sorted(base.iterdir()) if d.is_dir()]
     runners = [d for d in subdirs if (d / ".runner").is_file()]
     lives = {d: live_version(d) for d in runners}
     keep = {pinned} | {v for v in lives.values() if v}
@@ -129,11 +132,11 @@ def candidates(base_dir, pinned):
             out.append((d, None))
     for rd in runners:
         live = lives[rd]
-        if live is None:
+        if live is None or rd.is_symlink():
             continue
         for d in sorted(rd.iterdir()):
             m = _RUNNER_RE.match(d.name)
-            if not m or m.group(1) == pinned or _vt(m.group(1)) >= _vt(live):
+            if not m or _vt(m.group(1)) >= _vt(live):
                 continue
             if _is_plain(d, directory=True) and _real(d) not in linked:
                 out.append((d, rd))
@@ -179,8 +182,10 @@ def run(base_dir, *, pinned, busy_dirs, open_paths, dry_run=False):
     try:
         busy = {_real(d) for d in busy_dirs()}
         opened = [os.path.normpath(p) for p in open_paths()]
-    except Exception:
-        return []  # unknown is in use: remove nothing this tick
+    except Exception as e:
+        # Unknown is in use: remove nothing this tick, and say why, so a
+        # check that keeps failing does not stop the cleanup unnoticed.
+        return [f"runner versions: skipped, check failed: {e}"]
 
     base = Path(base_dir)
     lines = []
@@ -255,13 +260,16 @@ def open_paths():
     """
     if os.path.isdir("/proc/self"):
         out = []
+        others = 0
         for pid in os.listdir("/proc"):
             if not pid.isdigit():
                 continue
+            read_any = False
             proc = f"/proc/{pid}"
             for link in ("exe", "cwd"):
                 try:
                     out.append(os.readlink(f"{proc}/{link}").removesuffix(" (deleted)"))
+                    read_any = True
                 except OSError:
                     pass
             try:
@@ -269,8 +277,10 @@ def open_paths():
                     out.extend(_paths_from_maps(f.read()))
             except OSError:
                 pass
-        if not out:
-            raise OSError("no process could be read from /proc")
+            if read_any and int(pid) != os.getpid():
+                others += 1
+        if not others:
+            raise OSError("no other process could be read from /proc")
         return out
     r = subprocess.run(
         ["lsof", "-n", "-w", "-a", "-u", str(os.getuid()), "-d", "txt,cwd", "-F", "n"],

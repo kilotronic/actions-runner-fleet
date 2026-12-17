@@ -14,6 +14,7 @@ files or scans real processes.
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -175,11 +176,31 @@ class TestRunnerDirs:
         assert (rd / f"bin.{LIVE}").exists()
         assert (rd / f"externals.{LIVE}").exists()
 
-    def test_the_pinned_version_stays(self, base):
+    def test_an_older_copy_of_the_pinned_version_in_a_runner_dir_goes(self, base):
+        # Installs read only the cache and the shared externals, never this.
         rd = _runner(base, "app-1", live="2.340.0")
         _dir(rd / f"bin.{PINNED}")
         _run(base)
-        assert (rd / f"bin.{PINNED}").exists()
+        assert not (rd / f"bin.{PINNED}").exists()
+        assert (base / ".cache" / f"actions-runner-linux-x64-{PINNED}.tar.gz").exists()
+
+    def test_a_symlinked_runner_dir_keeps_its_shared_externals_and_contents(
+        self, base, tmp_path
+    ):
+        _dir(base / f".shared-externals-{OLD}")
+        real = _runner(tmp_path / "elsewhere", "app-9")
+        shutil.rmtree(real / "externals")
+        (real / "externals").symlink_to(base / f".shared-externals-{OLD}")
+        (base / "app-9").symlink_to(real)
+        _run(base)
+        assert (base / f".shared-externals-{OLD}").exists()
+
+    def test_nothing_inside_a_symlinked_runner_dir_is_removed(self, base, tmp_path):
+        real = _runner(tmp_path / "elsewhere", "app-9", live=LIVE)
+        _dir(real / f"bin.{OLD}")
+        (base / "app-9").symlink_to(real)
+        _run(base)
+        assert (real / f"bin.{OLD}").exists()
 
     def test_a_busy_runner_dir_is_not_touched(self, base):
         rd = _runner(base, "app-1", live=LIVE)
@@ -238,7 +259,7 @@ class TestSafety:
         lines = runner_versions.run(
             base, pinned=PINNED, busy_dirs=boom, open_paths=lambda: []
         )
-        assert lines == []
+        assert lines == ["runner versions: skipped, check failed: ps failed"]
         assert (rd / f"bin.{OLD}").exists()
         assert (base / ".cache" / f"actions-runner-linux-x64-{OLD}.tar.gz").exists()
 
@@ -251,8 +272,39 @@ class TestSafety:
         lines = runner_versions.run(
             base, pinned=PINNED, busy_dirs=lambda: set(), open_paths=boom
         )
-        assert lines == []
+        assert lines == ["runner versions: skipped, check failed: lsof failed"]
         assert (base / f".shared-externals-{OLD}").exists()
+
+    def test_a_dry_run_removes_nothing(self, base):
+        rd = _runner(base, "app-1", live=LIVE)
+        _dir(rd / f"bin.{OLD}")
+        _dir(base / f".shared-externals-{OLD}")
+        before = sorted(str(p) for p in base.rglob("*"))
+        lines = runner_versions.run(
+            base,
+            pinned=PINNED,
+            busy_dirs=lambda: set(),
+            open_paths=lambda: [],
+            dry_run=True,
+        )
+        assert sorted(str(p) for p in base.rglob("*")) == before
+        assert lines and all("would remove" in ln for ln in lines)
+
+    def test_a_folder_already_gone_is_a_failure_line_not_a_crash(self, base):
+        # The runner's own update cleanup may delete it first.
+        rd = _runner(base, "app-1", live=LIVE)
+        _dir(rd / f"bin.{OLD}")
+        real = runner_versions._remove
+
+        def racing(path):
+            if path.name == f"bin.{OLD}":
+                real(path)
+                raise FileNotFoundError(2, "gone", str(path))
+            return real(path)
+
+        with mock.patch.object(runner_versions, "_remove", side_effect=racing):
+            lines = _run(base)
+        assert any("failed" in ln and f"bin.{OLD}" in ln for ln in lines)
 
     def test_no_pinned_version_removes_nothing(self, base):
         assert _run(base, pinned=None) == []
