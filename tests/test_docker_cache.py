@@ -13,9 +13,11 @@ or the developer's own build cache.
 """
 
 import importlib.util
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -202,6 +204,102 @@ class AnyRunnerBusyTest(unittest.TestCase):
             raise OSError("no ps")
 
         self.assertTrue(docker_cache.any_runner_busy(discover=lambda: [], workers=boom))
+
+
+class WorkerScanTest(unittest.TestCase):
+    """A failed or empty `ps` must read as busy, not as "no workers"."""
+
+    def _ps(self, rc, stdout):
+        result = subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")
+        return mock.patch.object(docker_cache.subprocess, "run", return_value=result)
+
+    def test_a_failed_ps_reads_as_busy(self):
+        with self._ps(1, ""):
+            self.assertTrue(docker_cache.any_runner_busy(discover=lambda: []))
+
+    def test_an_empty_ps_reads_as_busy(self):
+        with self._ps(0, ""):
+            self.assertTrue(docker_cache.any_runner_busy(discover=lambda: []))
+
+    def test_a_working_ps_with_no_workers_is_idle(self):
+        Runner = docker_cache.runner_fleet.Runner
+        runners = [Runner(dir=Path("/r/app-1"), name="h-app-1", repo="o/app")]
+        with self._ps(0, "/sbin/init\nps -A -o command=\n"):
+            self.assertFalse(docker_cache.any_runner_busy(discover=lambda: runners))
+
+
+class ReclaimedTest(unittest.TestCase):
+    def test_buildx_total(self):
+        self.assertEqual(
+            docker_cache._reclaimed("ID\tRECLAIMABLE\nTotal:\t3.2GB\n"), "3.2GB"
+        )
+
+    def test_classic_builder_total(self):
+        # `docker builder prune` without buildx, the --keep-storage path.
+        self.assertEqual(
+            docker_cache._reclaimed("Total reclaimed space: 1.5GB\n"), "1.5GB"
+        )
+
+    def test_nothing_reclaimed(self):
+        for out in ("Total:\t0B\n", "Total reclaimed space: 0B\n", ""):
+            self.assertIsNone(docker_cache._reclaimed(out), out)
+
+
+class ProbeTest(unittest.TestCase):
+    def _probe(self, answers, which="/usr/bin/docker"):
+        def fake(args, timeout=None):
+            return answers[args[0]]
+
+        with (
+            mock.patch.object(docker_cache.shutil, "which", return_value=which),
+            mock.patch.object(docker_cache, "_docker", side_effect=fake),
+        ):
+            return docker_cache.probe()
+
+    HELP = "  --max-used-space bytes   Maximum amount\n"
+
+    def test_reads_api_context_and_flag(self):
+        engine = self._probe(
+            {
+                "version": (0, "1.48\n"),
+                "context": (0, "orbstack\n"),
+                "buildx": (0, self.HELP),
+            }
+        )
+        self.assertEqual(engine, docker_cache.Engine("1.48", True, "orbstack"))
+
+    def test_no_docker_on_path(self):
+        self.assertIsNone(self._probe({}, which=None))
+
+    def test_a_down_daemon_or_odd_version_is_none(self):
+        for answer in ((1, "Cannot connect"), (0, "\n"), (0, "unknown\n")):
+            self.assertIsNone(self._probe({"version": answer}), answer)
+
+    def test_an_empty_context_falls_back_to_default(self):
+        engine = self._probe(
+            {"version": (0, "1.48\n"), "context": (1, ""), "buildx": (0, self.HELP)}
+        )
+        self.assertEqual(engine.builder, "default")
+
+    def test_a_buildx_without_the_flag_or_missing(self):
+        for answer in ((0, "  --keep-storage bytes\n"), (1, "not a docker command")):
+            engine = self._probe(
+                {
+                    "version": (0, "1.48\n"),
+                    "context": (0, "default\n"),
+                    "buildx": answer,
+                }
+            )
+            self.assertFalse(engine.buildx_max_used_space, answer)
+
+
+class ExecuteTest(unittest.TestCase):
+    def test_a_prune_that_times_out_is_reported_not_raised(self):
+        err = subprocess.TimeoutExpired(["docker"], docker_cache.PRUNE_TIMEOUT)
+        with mock.patch.object(docker_cache.subprocess, "run", side_effect=err):
+            rc, out = docker_cache.execute(["docker", "buildx", "prune"])
+        self.assertEqual(rc, 124)
+        self.assertIn("timed out", out)
 
 
 class UpdateHostWiringTest(unittest.TestCase):

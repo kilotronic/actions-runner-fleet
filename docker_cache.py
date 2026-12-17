@@ -26,7 +26,9 @@ all unused cache. --keep-storage is the bound those engines understand.
 Busy is the fleet's one busy signal (runner_fleet.is_busy, a live
 Runner.Worker under a runner's directory), over every runner on the host,
 label-only pool runners included. It is checked before docker is touched at
-all, and a failed check reads as busy.
+all, and a failed check reads as busy. It is checked once per tick: a job
+that starts during a long prune shares the disk with it, but BuildKit never
+removes a record a running build uses, so that is accepted.
 
 The bound is CI_DOCKER_CACHE_MAX_GIB (default 40), read like update-host.sh's
 CI_DISK_* thresholds; 0 turns the prune off.
@@ -138,9 +140,28 @@ def run(*, max_gib, any_busy, probe, execute, verbose=False):
 # ── Adapters (real OS state) ─────────────────────────────────────────────────
 
 
+def _worker_cmdlines():
+    """Runner.Worker command lines from one `ps` scan; raises if `ps` fails.
+
+    runner_fleet.worker_cmdlines() reads a failed or empty `ps` as "no
+    workers", which here would read as idle and let the prune run. A working
+    `ps -A` always lists at least itself, so no output is a failure too.
+    """
+    r = subprocess.run(
+        ["ps", "-A", "-o", "command="],
+        capture_output=True,
+        text=True,
+        timeout=PROBE_TIMEOUT,
+        check=False,
+    )
+    if r.returncode != 0 or not r.stdout.strip():
+        raise OSError(f"ps failed (rc={r.returncode})")
+    return [ln for ln in r.stdout.splitlines() if "Runner.Worker" in ln]
+
+
 def any_runner_busy(*, discover=runner_fleet.discover_runners, workers=None):
     """True if any runner on this host is running a job. Fails toward busy."""
-    workers = workers or runner_fleet.worker_cmdlines
+    workers = workers or _worker_cmdlines
     try:
         ps = workers()
         return any(runner_fleet.is_busy(r, ps) for r in discover())
