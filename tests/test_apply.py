@@ -1340,7 +1340,9 @@ class RepoSettingsTest(unittest.TestCase):
             apply.install_runners(
                 "o/app", 1, 4, None, repo_env={"A": "{dir}/a", "B": "b"}
             )
-        self.assertEqual(call.call_args.kwargs["env"]["EXTRA_ENV"], "A={dir}/a\nB=b")
+        self.assertEqual(
+            call.call_args.kwargs["env"]["EXTRA_ENV"], "SSH_AUTH_SOCK=\nA={dir}/a\nB=b"
+        )
 
     def test_install_never_inherits_extra_env(self):
         with (
@@ -1349,7 +1351,7 @@ class RepoSettingsTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             apply.install_runners("o/app", 1, 4, None)
-        self.assertNotIn("EXTRA_ENV", call.call_args.kwargs["env"])
+        self.assertNotIn("STALE", call.call_args.kwargs["env"]["EXTRA_ENV"])
 
     def test_pool_install_gets_no_repo_env(self):
         with (
@@ -1357,11 +1359,73 @@ class RepoSettingsTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             apply.install_runners("o/app", 1, 4, None, pool="gate", repo_env={"A": "b"})
-        self.assertNotIn("EXTRA_ENV", call.call_args.kwargs["env"])
+        self.assertEqual(call.call_args.kwargs["env"]["EXTRA_ENV"], "SSH_AUTH_SOCK=")
 
     def test_runner_labels_are_the_hosts_then_the_repos(self):
         self.assertEqual(
             apply.runner_labels(("bigmem",), ("fly", "bigmem")), ("bigmem", "fly")
+        )
+
+
+class SshAgentHiddenTest(unittest.TestCase):
+    """Jobs never get the host user's SSH agent unless their repo opts in: every
+    runner's .env carries `SSH_AUTH_SOCK=`, which the runner reads as "unset this
+    variable for jobs". A repo opts in by setting SSH_AUTH_SOCK in its env."""
+
+    def test_a_repo_with_no_env_hides_the_agent(self):
+        updates = apply.runner_env_updates("app-1", 2, None, gated=False)
+        self.assertEqual(updates["SSH_AUTH_SOCK"], "")
+        text = apply.upsert_env("TMPDIR=x\n", updates)
+        self.assertIn("\nSSH_AUTH_SOCK=\n", text)
+
+    def test_a_pool_runner_hides_the_agent(self):
+        updates = apply.runner_env_updates(
+            "app-gate-1", 2, None, gated=False, pool=True, repo_env={"A": "b"}
+        )
+        self.assertEqual(updates["SSH_AUTH_SOCK"], "")
+
+    def test_an_opted_in_repo_gets_its_socket(self):
+        updates = apply.runner_env_updates(
+            "app-1",
+            2,
+            None,
+            gated=False,
+            repo_env={"SSH_AUTH_SOCK": "/run/agent.sock"},
+        )
+        self.assertEqual(updates["SSH_AUTH_SOCK"], "/run/agent.sock")
+        text = apply.upsert_env("SSH_AUTH_SOCK=\n", updates)
+        self.assertIn("SSH_AUTH_SOCK=/run/agent.sock\n", text)
+        self.assertNotIn("SSH_AUTH_SOCK=\n", text)
+
+    def test_a_repos_own_empty_value_is_one_line(self):
+        updates = apply.runner_env_updates(
+            "app-1", 2, None, gated=False, repo_env={"SSH_AUTH_SOCK": ""}
+        )
+        text = apply.upsert_env("TMPDIR=x\n", updates)
+        self.assertEqual(text.count("SSH_AUTH_SOCK="), 1)
+        # A runner that already hides it is left alone (no restart).
+        self.assertIsNone(
+            apply.upsert_env(text, updates),
+        )
+
+    def test_install_hides_the_agent_from_a_new_runners_first_job(self):
+        with (
+            mock.patch.object(apply.subprocess, "call", return_value=0) as call,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            apply.install_runners("o/app", 1, 4, None)
+        self.assertEqual(call.call_args.kwargs["env"]["EXTRA_ENV"], "SSH_AUTH_SOCK=")
+
+    def test_install_of_an_opted_in_repo_writes_its_socket_once(self):
+        with (
+            mock.patch.object(apply.subprocess, "call", return_value=0) as call,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            apply.install_runners(
+                "o/app", 1, 4, None, repo_env={"SSH_AUTH_SOCK": "/run/agent.sock"}
+            )
+        self.assertEqual(
+            call.call_args.kwargs["env"]["EXTRA_ENV"], "SSH_AUTH_SOCK=/run/agent.sock"
         )
 
 
