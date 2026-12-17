@@ -15,6 +15,7 @@ or the developer's own build cache.
 import importlib.util
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -113,11 +114,28 @@ class MaxGibTest(unittest.TestCase):
             )
 
 
+GB = 10**9  # docker prints sizes in decimal units: "44.38GB"
+GIB = 2**30  # the bound's "40gb" is read as GiB
+HOUR = 3600
+NOW = 1_800_000_000.0
+
+
 class RunTest(unittest.TestCase):
     def _run(
-        self, *, busy, engine=NEW, output="Total:\t12.5GB\n", max_gib=40, verbose=False
+        self,
+        *,
+        busy,
+        engine=NEW,
+        output="Total:\t12.5GB\n",
+        rc=0,
+        max_gib=40,
+        verbose=False,
+        sizes=(),
+        state=None,
+        now=NOW,
     ):
-        calls = {"probe": 0, "exec": []}
+        calls = {"probe": 0, "exec": [], "measure": 0}
+        sizes = list(sizes)
 
         def probe():
             calls["probe"] += 1
@@ -125,42 +143,51 @@ class RunTest(unittest.TestCase):
 
         def execute(cmd):
             calls["exec"].append(cmd)
-            return 0, output
+            return rc, output
 
-        msg = docker_cache.run(
+        def measure():
+            calls["measure"] += 1
+            return sizes.pop(0) if sizes else None
+
+        msg, new_state = docker_cache.run(
             max_gib=max_gib,
             any_busy=lambda: busy,
             probe=probe,
             execute=execute,
+            measure=measure,
+            state=state,
+            now=now,
             verbose=verbose,
         )
-        return msg, calls
+        return msg, calls, new_state
 
     def test_idle_host_runs_the_bounded_prune(self):
-        msg, calls = self._run(busy=False)
+        msg, calls, _ = self._run(busy=False)
         self.assertEqual(len(calls["exec"]), 1)
         self.assertIn("--max-used-space", calls["exec"][0])
-        self.assertIn("12.5GB", msg)
+        self.assertIn("reclaimed 11.6 GiB", msg)  # 12.5 GB
 
     def test_busy_host_skips_without_touching_docker(self):
-        msg, calls = self._run(busy=True, verbose=True)
+        msg, calls, _ = self._run(busy=True, verbose=True)
         self.assertEqual(calls["exec"], [])
         self.assertEqual(calls["probe"], 0)
+        self.assertEqual(calls["measure"], 0)
         self.assertIn("busy", msg)
 
     def test_a_skip_is_quiet_unless_asked(self):
         # update-host.sh runs after every job; a line per busy skip would
         # flood update.log, which stays silent on a tick with nothing to do.
-        msg, _ = self._run(busy=True)
+        msg, _, _ = self._run(busy=True)
         self.assertEqual(msg, "")
 
     def test_a_prune_that_reclaims_nothing_is_quiet(self):
-        msg, calls = self._run(busy=False, output="Total:\t0B\n")
+        msg, calls, _ = self._run(busy=False, output="Total:\t0B\n")
         self.assertEqual(len(calls["exec"]), 1)
+        self.assertEqual(calls["measure"], 0)  # a quiet tick stays one call
         self.assertEqual(msg, "")
 
     def test_no_daemon_runs_nothing(self):
-        msg, calls = self._run(busy=False, engine=None)
+        msg, calls, _ = self._run(busy=False, engine=None)
         self.assertEqual(calls["exec"], [])
         self.assertEqual(msg, "")
 
@@ -171,11 +198,208 @@ class RunTest(unittest.TestCase):
             calls.append(cmd)
             return 1, "Error response from daemon: boom\n"
 
-        msg = docker_cache.run(
+        msg, _ = docker_cache.run(
             max_gib=40, any_busy=lambda: False, probe=lambda: NEW, execute=execute
         )
         self.assertIn("failed", msg)
         self.assertIn("boom", msg)
+
+
+class ReportedSizeTest(RunTest):
+    """The line after a prune says what the cache measures now, in GiB.
+
+    On one host the old line read "pruned to at most 40 GiB, reclaimed
+    116.4GB" while `docker system df` right after showed 44.38GB: two units
+    (docker prints decimal GB, the bound is GiB) and two totals (BuildKit
+    stops once the records no image shares fit under the bound; docker system
+    df adds up every record, shared ones included).
+    """
+
+    def test_sizes_are_in_gib_and_measured_after_the_prune(self):
+        msg, calls, _ = self._run(
+            busy=False, output="Total:\t116.4GB\n", sizes=[38 * GIB]
+        )
+        self.assertEqual(calls["measure"], 1)
+        self.assertIn("reclaimed 108.4 GiB", msg)
+        self.assertIn("now 38.0 GiB", msg)
+        self.assertNotIn("at most", msg)
+
+    def test_a_total_over_the_bound_after_a_full_prune_says_why(self):
+        msg, _, _ = self._run(
+            busy=False, output="Total:\t116.4GB\n", sizes=[int(44.38 * GB)]
+        )
+        self.assertIn("now 41.3 GiB", msg)
+        self.assertIn("40 GiB", msg)
+        self.assertIn("image", msg)
+
+    def test_no_measurement_still_names_the_bound(self):
+        msg, _, _ = self._run(busy=False, output="Total:\t116.4GB\n")
+        self.assertIn("reclaimed 108.4 GiB", msg)
+        self.assertIn("40 GiB", msg)
+        self.assertNotIn("now", msg)
+
+    def test_a_timed_out_prune_reports_progress_and_that_it_continues(self):
+        # A 203.5 GB cache: the first prune hit the 30-minute limit at 45.48 GB.
+        # BuildKit commits each removal, so the next tick carries on from there.
+        msg, _, _ = self._run(
+            busy=False,
+            rc=124,
+            output="timed out after 1800s",
+            sizes=[int(45.48 * GB)],
+        )
+        self.assertIn("30-minute limit", msg)
+        self.assertIn("now 42.4 GiB", msg)
+        self.assertIn("next", msg)
+        self.assertNotIn("failed", msg)
+
+
+class BusyStreakTest(RunTest):
+    """A host busy at every tick says so at most once a day, and prunes anyway.
+
+    The prune runs only when no runner is busy, and skips quietly. On a host
+    with many runners that is almost never idle, the cache could grow without
+    bound and nothing in update.log said why.
+    """
+
+    def test_the_first_busy_tick_starts_the_streak(self):
+        msg, calls, state = self._run(busy=True)
+        self.assertEqual(msg, "")
+        self.assertEqual(state["busy_since"], NOW)
+        self.assertEqual(calls["probe"], 0)
+
+    def test_a_streak_under_a_day_stays_quiet_and_untouched(self):
+        state = {"busy_since": NOW - 23 * HOUR, "checked_at": None}
+        msg, calls, new = self._run(busy=True, state=state, sizes=[200 * GIB])
+        self.assertEqual(msg, "")
+        self.assertEqual((calls["probe"], calls["measure"], calls["exec"]), (0, 0, []))
+        self.assertEqual(new["busy_since"], NOW - 23 * HOUR)
+
+    def test_a_day_of_busy_ticks_over_the_bound_prunes_anyway_and_says_so(self):
+        # BuildKit never removes a record a running build uses.
+        state = {"busy_since": NOW - 26 * HOUR, "checked_at": None}
+        msg, calls, new = self._run(
+            busy=True,
+            state=state,
+            output="Total:\t20GB\n",
+            sizes=[60 * GIB, 41 * GIB],
+        )
+        self.assertEqual(len(calls["exec"]), 1)
+        self.assertIn("60.0 GiB", msg)
+        self.assertIn("26h", msg)
+        self.assertIn("busy", msg)
+        self.assertIn("now 41.0 GiB", msg)
+        self.assertEqual(new["checked_at"], NOW)
+        self.assertEqual(new["busy_since"], NOW - 26 * HOUR)
+
+    def test_a_long_streak_under_the_bound_stays_quiet(self):
+        state = {"busy_since": NOW - 30 * HOUR, "checked_at": None}
+        msg, calls, new = self._run(busy=True, state=state, sizes=[30 * GIB])
+        self.assertEqual(msg, "")
+        self.assertEqual(calls["exec"], [])
+        self.assertEqual(calls["measure"], 1)
+        self.assertEqual(new["checked_at"], NOW)
+
+    def test_the_check_runs_at_most_once_a_day(self):
+        state = {"busy_since": NOW - 40 * HOUR, "checked_at": NOW - 14 * HOUR}
+        msg, calls, new = self._run(busy=True, state=state, sizes=[200 * GIB])
+        self.assertEqual(msg, "")
+        self.assertEqual((calls["probe"], calls["measure"], calls["exec"]), (0, 0, []))
+        self.assertEqual(new["checked_at"], NOW - 14 * HOUR)
+
+    def test_and_again_a_day_later(self):
+        state = {"busy_since": NOW - 50 * HOUR, "checked_at": NOW - 25 * HOUR}
+        msg, calls, _ = self._run(busy=True, state=state, sizes=[200 * GIB])
+        self.assertEqual(len(calls["exec"]), 1)
+        self.assertIn("50h", msg)
+
+    def test_a_forced_prune_that_reclaims_nothing_still_says_so(self):
+        # Records an image shares count in docker system df's total but not
+        # toward the bound; the once-a-day line says the prune found nothing.
+        state = {"busy_since": NOW - 26 * HOUR, "checked_at": None}
+        msg, _, _ = self._run(
+            busy=True, state=state, output="Total:\t0B\n", sizes=[41 * GIB]
+        )
+        self.assertIn("reclaimed nothing", msg)
+
+    def test_an_idle_tick_ends_the_streak(self):
+        state = {"busy_since": NOW - 30 * HOUR, "checked_at": NOW - 2 * HOUR}
+        _, _, new = self._run(busy=False, state=state)
+        self.assertEqual(new, {})
+
+    def test_an_unreadable_state_starts_a_new_streak(self):
+        for bad in ({"busy_since": "soon"}, {"busy_since": None}, "junk", None):
+            _, _, new = self._run(busy=True, state=bad)
+            self.assertEqual(new["busy_since"], NOW, bad)
+
+    def test_a_bound_of_zero_never_measures(self):
+        state = {"busy_since": NOW - 90 * HOUR, "checked_at": None}
+        msg, calls, _ = self._run(busy=True, state=state, max_gib=0)
+        self.assertEqual(msg, "")
+        self.assertEqual((calls["probe"], calls["measure"]), (0, 0))
+
+
+class StateFileTest(unittest.TestCase):
+    def test_round_trip_and_a_missing_or_corrupt_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "docker-cache.state"
+            with mock.patch.object(docker_cache, "STATE_FILE", path):
+                self.assertEqual(docker_cache.load_state(), {})
+                docker_cache.save_state({"busy_since": NOW, "checked_at": None})
+                self.assertEqual(docker_cache.load_state()["busy_since"], NOW)
+                path.write_text("{not json")
+                self.assertEqual(docker_cache.load_state(), {})
+
+    def test_a_write_failure_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "docker-cache.state"
+            with (
+                mock.patch.object(docker_cache, "STATE_FILE", path),
+                mock.patch.object(Path, "write_text", side_effect=OSError("ro")),
+            ):
+                docker_cache.save_state({"busy_since": NOW})
+
+
+class SizeParseTest(unittest.TestCase):
+    def test_docker_human_sizes(self):
+        cases = {
+            "44.38GB": 44.38e9,
+            "116.4GB": 116.4e9,
+            "0B": 0,
+            "512MB": 512e6,
+            "1.2TB": 1.2e12,
+            "980kB": 980e3,
+            "3GiB": 3 * GIB,
+        }
+        for text, want in cases.items():
+            self.assertAlmostEqual(docker_cache._bytes(text), want, delta=1, msg=text)
+
+    def test_unparseable(self):
+        for text in ("", "N/A", "lots", None):
+            self.assertIsNone(docker_cache._bytes(text), text)
+
+
+class MeasureTest(unittest.TestCase):
+    DF = (
+        '{"Active":"2","Reclaimable":"1.2GB","Size":"3.4GB","TotalCount":"9",'
+        '"Type":"Images"}\n'
+        '{"Active":"0","Reclaimable":"40.1GB","Size":"44.38GB","TotalCount":"812",'
+        '"Type":"Build Cache"}\n'
+    )
+
+    def _measure(self, answer):
+        with mock.patch.object(docker_cache, "_docker", return_value=answer) as d:
+            return docker_cache.measure(), d
+
+    def test_reads_the_build_cache_row_read_only(self):
+        size, d = self._measure((0, self.DF))
+        self.assertAlmostEqual(size, 44.38e9, delta=1)
+        args = d.call_args.args[0]
+        self.assertEqual(args[:2], ["system", "df"])
+        self.assertNotIn("prune", args)
+
+    def test_a_failure_or_odd_output_is_none(self):
+        for answer in ((1, ""), (0, "not json\n"), (0, '{"Type":"Images"}\n')):
+            self.assertIsNone(self._measure(answer)[0], answer)
 
 
 class AnyRunnerBusyTest(unittest.TestCase):
