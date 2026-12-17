@@ -223,6 +223,17 @@ esac
     ./reclaim-ci-disk.sh 2>&1 | grep -vE '^(disk:|above threshold|not macOS)' || true
   fi
 
+  # Keep the Docker build cache under a bound (CI_DOCKER_CACHE_MAX_GIB, default
+  # 40) on every tick, not only under disk pressure: nothing else prunes it, and
+  # on hosts whose jobs build images it had grown past 200 GB. Docker's own
+  # prune drops least recently used records until the cache fits, so a tick
+  # where it already fits costs one quick call. Skipped while any runner here
+  # is busy; silent unless it reclaimed something or failed. Linux and macOS
+  # (OrbStack ships the same docker CLI); a host without docker is a no-op.
+  if [[ -n "$PY" && -f ./docker_cache.py ]]; then
+    "$PY" ./docker_cache.py || true
+  fi
+
   # Reclaim runner disk under real pressure, on every platform. prune.sh has
   # existed for months and nothing ever called it, so a host filled up until a
   # job failed — and it fails in a way that does not mention disk at all: apt

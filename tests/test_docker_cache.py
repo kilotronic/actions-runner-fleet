@@ -112,7 +112,9 @@ class MaxGibTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
-    def _run(self, *, busy, engine=NEW, output="Total:\t12.5GB\n", max_gib=40):
+    def _run(
+        self, *, busy, engine=NEW, output="Total:\t12.5GB\n", max_gib=40, verbose=False
+    ):
         calls = {"probe": 0, "exec": []}
 
         def probe():
@@ -124,7 +126,11 @@ class RunTest(unittest.TestCase):
             return 0, output
 
         msg = docker_cache.run(
-            max_gib=max_gib, any_busy=lambda: busy, probe=probe, execute=execute
+            max_gib=max_gib,
+            any_busy=lambda: busy,
+            probe=probe,
+            execute=execute,
+            verbose=verbose,
         )
         return msg, calls
 
@@ -135,10 +141,16 @@ class RunTest(unittest.TestCase):
         self.assertIn("12.5GB", msg)
 
     def test_busy_host_skips_without_touching_docker(self):
-        msg, calls = self._run(busy=True)
+        msg, calls = self._run(busy=True, verbose=True)
         self.assertEqual(calls["exec"], [])
         self.assertEqual(calls["probe"], 0)
         self.assertIn("busy", msg)
+
+    def test_a_skip_is_quiet_unless_asked(self):
+        # update-host.sh runs after every job; a line per busy skip would
+        # flood update.log, which stays silent on a tick with nothing to do.
+        msg, _ = self._run(busy=True)
+        self.assertEqual(msg, "")
 
     def test_a_prune_that_reclaims_nothing_is_quiet(self):
         msg, calls = self._run(busy=False, output="Total:\t0B\n")
@@ -148,6 +160,7 @@ class RunTest(unittest.TestCase):
     def test_no_daemon_runs_nothing(self):
         msg, calls = self._run(busy=False, engine=None)
         self.assertEqual(calls["exec"], [])
+        self.assertEqual(msg, "")
 
     def test_a_failed_prune_is_reported(self):
         calls = []
@@ -200,9 +213,7 @@ class UpdateHostWiringTest(unittest.TestCase):
 
     def test_it_is_not_behind_the_disk_pressure_gate(self):
         text = (REPO / "update-host.sh").read_text()
-        self.assertLess(
-            text.index("./docker_cache.py"), text.index("_disk_avail_gib=")
-        )
+        self.assertLess(text.index("./docker_cache.py"), text.index("_disk_avail_gib="))
 
 
 if __name__ == "__main__":
