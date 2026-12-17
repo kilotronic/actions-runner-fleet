@@ -433,6 +433,8 @@ class LoadWatchdogHoldTest(FakeLaptop):
         self._patch(self.lw, "per_core_load", lambda: 0.0)
         # tick() reads runner dirs under BASE_DIR; never the real ~/actions-runner.
         self._patch(self.lw, "BASE_DIR", self.base)
+        self._patch(self.lw, "service_active", lambda rid: rid in self.online)
+        self._patch(self.lw, "pause_service", self._pause)
         self._patch(self.lw, "resume_service", self.resume)
 
     def test_low_load_does_not_resume_during_a_battery_hold(self):
