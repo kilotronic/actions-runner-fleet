@@ -61,7 +61,6 @@ def _runner_build(tmp_path, os_name, machine, arm64_hw=None):
         ("linux", "x86_64", None, "linux-x64"),
         ("linux", "amd64", None, "linux-x64"),
         ("linux", "aarch64", None, "linux-arm64"),
-        ("linux", "armv7l", None, "linux-arm"),
         ("osx", "arm64", "1", "osx-arm64"),
         ("osx", "x86_64", None, "osx-x64"),
         ("osx", "x86_64", "0", "osx-x64"),
@@ -75,7 +74,7 @@ def test_runner_build_matches_the_machine(
     assert (r.returncode, r.stdout.strip(), r.stderr) == (0, expected, "")
 
 
-@pytest.mark.parametrize("os_name,machine", [("linux", "riscv64"), ("osx", "armv7l")])
+@pytest.mark.parametrize("os_name,machine", [("linux", "riscv64"), ("linux", "armv7l"), ("linux", "armv6l"), ("osx", "armv7l")])
 def test_runner_build_refuses_a_machine_with_no_build(tmp_path, os_name, machine):
     r = _runner_build(tmp_path, os_name, machine)
     assert (r.returncode, r.stdout) == (1, "")
