@@ -41,6 +41,7 @@ KIT_FILES = (
     ".uv-self-update-stamp",
     "load-watchdog.state",
     "runner-health.state",
+    "docker-cache.state",
 )
 
 

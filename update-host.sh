@@ -228,7 +228,9 @@ esac
   # on hosts whose jobs build images it had grown past 200 GB. Docker's own
   # prune drops least recently used records until the cache fits, so a tick
   # where it already fits costs one quick call. Skipped while any runner here
-  # is busy; silent unless it reclaimed something or failed. Linux and macOS
+  # is busy, except that after a day of busy ticks over the bound it prunes
+  # anyway and says so, once a day (docker-cache.state keeps the streak);
+  # otherwise silent unless it reclaimed something or failed. Linux and macOS
   # (OrbStack ships the same docker CLI); a host without docker is a no-op.
   if [[ -n "$PY" && -f ./docker_cache.py ]]; then
     "$PY" ./docker_cache.py || true

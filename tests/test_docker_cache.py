@@ -327,7 +327,14 @@ class BusyStreakTest(RunTest):
         self.assertEqual(new, {})
 
     def test_an_unreadable_state_starts_a_new_streak(self):
-        for bad in ({"busy_since": "soon"}, {"busy_since": None}, "junk", None):
+        bad_states = (
+            {"busy_since": "soon"},
+            {"busy_since": None},
+            {"busy_since": True},
+            "junk",
+            None,
+        )
+        for bad in bad_states:
             _, _, new = self._run(busy=True, state=bad)
             self.assertEqual(new["busy_since"], NOW, bad)
 
