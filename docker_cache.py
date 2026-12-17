@@ -39,11 +39,12 @@ reason above, and logs one line saying so. Under it, nothing is logged.
 The log line after a prune gives sizes in GiB, the bound's unit (docker
 prints decimal GB: 44.38GB is 41.3 GiB), and the size `docker system df`
 measures afterwards. That can stay a little over the bound after a full
-prune: BuildKit stops once the records no image shares fit under it, while
-docker system df also counts records an image shares.
+prune: BuildKit's total, which it brings under the bound, leaves out records
+an image shares, while docker system df counts them too.
 
-A prune is cut off after 30 minutes so it cannot hold update-host.sh's lock
-for longer. The first prune of a 200 GB cache can take that long, because a
+A prune is cut off after 30 minutes, so a tick holds update-host.sh's lock for
+about that long at most (a few minutes more for the probes and measurements
+around it). The first prune of a 200 GB cache can take that long, because a
 bounded prune removes one record per pass over all of them. It loses nothing:
 each removal is committed, so the next tick carries on from where it stopped.
 Several smaller bounds in one tick would make the same passes; a longer
@@ -88,6 +89,10 @@ PRUNE_TIMEOUT = 1800  # s; the first prune of a 200 GB cache takes a while
 # Busy at every tick for this long: measure, and prune anyway if over the
 # bound, at most once per this long. A day is twelve 2h timer ticks.
 BUSY_PRUNE_AFTER = 24 * 3600  # s
+# A gap this long since the last tick (host asleep, off, or ticks lost to the
+# lock) starts a new streak: nothing saw the runners busy in between. Over
+# one 2h timer interval, with room for a late timer.
+STREAK_GAP = 3 * 3600  # s
 STATE_FILE = Path.home() / "actions-runner" / "docker-cache.state"
 
 # What the probes found about this host's Docker; None when there is no
@@ -189,8 +194,8 @@ def run(
     """Prune if no runner is busy, or after a day of busy ticks over the bound.
 
     Returns (line to log, "" for nothing; the state to save for next tick).
-    The state is {"busy_since", "checked_at"} epochs while every tick finds a
-    runner busy, and {} once one does not.
+    The state is {"busy_since", "checked_at", "last_tick"} epochs while every
+    tick finds a runner busy, and {} once one does not.
     """
     now = time.time() if now is None else now
     state = state if isinstance(state, dict) else {}
@@ -205,9 +210,11 @@ def run(
     lead = ""  # set when a busy host is pruned anyway
     if any_busy():
         since = _when(state.get("busy_since"))
-        since = now if since is None else since
         checked = _when(state.get("checked_at"))
-        keep = {"busy_since": since, "checked_at": checked}
+        last = _when(state.get("last_tick"))
+        if since is None or last is None or now - last > STREAK_GAP:
+            since, checked = now, None  # a new streak
+        keep = {"busy_since": since, "checked_at": checked, "last_tick": now}
         busy = "a runner on this host is busy"
         if now - since < BUSY_PRUNE_AFTER:
             return skip(busy)
@@ -235,18 +242,16 @@ def run(
         return skip(why)
     rc, output = execute(cmd)
     bound = f"bound {max_gib} GiB"
+    shared_note = f"{bound}, which leaves out cache records an image also uses"
 
     def now_size(explain=False):
         after = measure()
         if after is None:
             return f" ({bound})"
         if explain and after > max_gib * GIB:
-            # BuildKit stops once the records no image shares fit the bound;
-            # docker system df also counts records an image shares.
-            return (
-                f", now {_gib(after)} by docker system df ({bound}, which "
-                "leaves out cache records an image also uses)"
-            )
+            # BuildKit's total leaves out records an image shares;
+            # docker system df counts them too.
+            return f", now {_gib(after)} by docker system df ({shared_note})"
         return f", now {_gib(after)} ({bound})"
 
     if rc == 124:
@@ -265,7 +270,7 @@ def run(
     size = _reclaimed(output)
     if size is None:
         if lead:
-            return f"docker build cache: {lead}reclaimed nothing ({bound})", keep
+            return f"docker build cache: {lead}reclaimed nothing ({shared_note})", keep
         return skip(f"already under {max_gib} GiB")
     n = _bytes(size)
     reclaimed = _gib(n) if n is not None else size

@@ -268,7 +268,11 @@ class BusyStreakTest(RunTest):
         self.assertEqual(calls["probe"], 0)
 
     def test_a_streak_under_a_day_stays_quiet_and_untouched(self):
-        state = {"busy_since": NOW - 23 * HOUR, "checked_at": None}
+        state = {
+            "busy_since": NOW - 23 * HOUR,
+            "checked_at": None,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, calls, new = self._run(busy=True, state=state, sizes=[200 * GIB])
         self.assertEqual(msg, "")
         self.assertEqual((calls["probe"], calls["measure"], calls["exec"]), (0, 0, []))
@@ -276,7 +280,11 @@ class BusyStreakTest(RunTest):
 
     def test_a_day_of_busy_ticks_over_the_bound_prunes_anyway_and_says_so(self):
         # BuildKit never removes a record a running build uses.
-        state = {"busy_since": NOW - 26 * HOUR, "checked_at": None}
+        state = {
+            "busy_since": NOW - 26 * HOUR,
+            "checked_at": None,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, calls, new = self._run(
             busy=True,
             state=state,
@@ -292,7 +300,11 @@ class BusyStreakTest(RunTest):
         self.assertEqual(new["busy_since"], NOW - 26 * HOUR)
 
     def test_a_long_streak_under_the_bound_stays_quiet(self):
-        state = {"busy_since": NOW - 30 * HOUR, "checked_at": None}
+        state = {
+            "busy_since": NOW - 30 * HOUR,
+            "checked_at": None,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, calls, new = self._run(busy=True, state=state, sizes=[30 * GIB])
         self.assertEqual(msg, "")
         self.assertEqual(calls["exec"], [])
@@ -300,14 +312,22 @@ class BusyStreakTest(RunTest):
         self.assertEqual(new["checked_at"], NOW)
 
     def test_the_check_runs_at_most_once_a_day(self):
-        state = {"busy_since": NOW - 40 * HOUR, "checked_at": NOW - 14 * HOUR}
+        state = {
+            "busy_since": NOW - 40 * HOUR,
+            "checked_at": NOW - 14 * HOUR,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, calls, new = self._run(busy=True, state=state, sizes=[200 * GIB])
         self.assertEqual(msg, "")
         self.assertEqual((calls["probe"], calls["measure"], calls["exec"]), (0, 0, []))
         self.assertEqual(new["checked_at"], NOW - 14 * HOUR)
 
     def test_and_again_a_day_later(self):
-        state = {"busy_since": NOW - 50 * HOUR, "checked_at": NOW - 25 * HOUR}
+        state = {
+            "busy_since": NOW - 50 * HOUR,
+            "checked_at": NOW - 25 * HOUR,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, calls, _ = self._run(busy=True, state=state, sizes=[200 * GIB])
         self.assertEqual(len(calls["exec"]), 1)
         self.assertIn("50h", msg)
@@ -315,14 +335,66 @@ class BusyStreakTest(RunTest):
     def test_a_forced_prune_that_reclaims_nothing_still_says_so(self):
         # Records an image shares count in docker system df's total but not
         # toward the bound; the once-a-day line says the prune found nothing.
-        state = {"busy_since": NOW - 26 * HOUR, "checked_at": None}
+        state = {
+            "busy_since": NOW - 26 * HOUR,
+            "checked_at": None,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, _, _ = self._run(
             busy=True, state=state, output="Total:\t0B\n", sizes=[41 * GIB]
         )
         self.assertIn("reclaimed nothing", msg)
+        self.assertIn("image", msg)  # why the total can stay over the bound
+
+    def test_a_gap_between_ticks_starts_a_new_streak(self):
+        # Asleep for two days after a busy tick: nothing saw the runners busy
+        # in between, so the line must not claim 50h of busy ticks.
+        state = {
+            "busy_since": NOW - 50 * HOUR,
+            "checked_at": None,
+            "last_tick": NOW - 48 * HOUR,
+        }
+        msg, calls, new = self._run(busy=True, state=state, sizes=[200 * GIB])
+        self.assertEqual(msg, "")
+        self.assertEqual((calls["probe"], calls["exec"]), (0, []))
+        self.assertEqual(new["busy_since"], NOW)
+        self.assertEqual(new["last_tick"], NOW)
+
+    def test_every_busy_tick_records_itself(self):
+        state = {"busy_since": NOW - 5 * HOUR, "last_tick": NOW - 2 * HOUR}
+        _, _, new = self._run(busy=True, state=state)
+        self.assertEqual(new["busy_since"], NOW - 5 * HOUR)
+        self.assertEqual(new["last_tick"], NOW)
+
+    def test_a_forced_check_with_the_daemon_down_or_no_measure_is_quiet(self):
+        state = {"busy_since": NOW - 26 * HOUR, "last_tick": NOW - 2 * HOUR}
+        for engine, sizes in ((None, [200 * GIB]), (NEW, [])):
+            msg, calls, new = self._run(
+                busy=True, state=state, engine=engine, sizes=sizes
+            )
+            self.assertEqual(msg, "")
+            self.assertEqual(calls["exec"], [])
+            self.assertEqual(new["checked_at"], NOW)  # tries again a day later
+
+    def test_a_forced_prune_that_times_out_says_both(self):
+        state = {"busy_since": NOW - 26 * HOUR, "last_tick": NOW - 2 * HOUR}
+        msg, _, _ = self._run(
+            busy=True,
+            state=state,
+            rc=124,
+            output="timed out after 1800s",
+            sizes=[200 * GIB, 120 * GIB],
+        )
+        self.assertIn("pruned anyway", msg)
+        self.assertIn("30-minute limit", msg)
+        self.assertIn("now 120.0 GiB", msg)
 
     def test_an_idle_tick_ends_the_streak(self):
-        state = {"busy_since": NOW - 30 * HOUR, "checked_at": NOW - 2 * HOUR}
+        state = {
+            "busy_since": NOW - 30 * HOUR,
+            "checked_at": NOW - 2 * HOUR,
+            "last_tick": NOW - 2 * HOUR,
+        }
         _, _, new = self._run(busy=False, state=state)
         self.assertEqual(new, {})
 
@@ -339,7 +411,11 @@ class BusyStreakTest(RunTest):
             self.assertEqual(new["busy_since"], NOW, bad)
 
     def test_a_bound_of_zero_never_measures(self):
-        state = {"busy_since": NOW - 90 * HOUR, "checked_at": None}
+        state = {
+            "busy_since": NOW - 90 * HOUR,
+            "checked_at": None,
+            "last_tick": NOW - 2 * HOUR,
+        }
         msg, calls, _ = self._run(busy=True, state=state, max_gib=0)
         self.assertEqual(msg, "")
         self.assertEqual((calls["probe"], calls["measure"]), (0, 0))
