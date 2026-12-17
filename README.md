@@ -170,7 +170,7 @@ before it plays.
 | `exclude-spotlight.sh`            | Report what Spotlight still indexes under the CI trees; the exclusion itself is GUI-only (macOS)                      |
 | `reclaim-ci-disk.sh`              | Thin Time Machine local snapshots when a CI host runs low on disk (macOS)                                             |
 | `prune.sh`                        | Reclaim runner disk: stale `_diag` logs and idle `_work/_temp` (dry-run by default)                                   |
-| `docker_cache.py`                 | Keep the Docker build cache under 40 GiB (`CI_DOCKER_CACHE_MAX_GIB`); skipped while a runner is busy                  |
+| `docker_cache.py`                 | Keep the Docker build cache under 40 GiB (`CI_DOCKER_CACHE_MAX_GIB`); skipped while busy, up to a day                 |
 
 OrbStack ensure is a **host** concern: the job-started hook runs before GitHub
 sets up `jobs.<name>.container`, and the watchdog runs when no job is queued.
