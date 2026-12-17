@@ -171,6 +171,7 @@ before it plays.
 | `reclaim-ci-disk.sh`              | Thin Time Machine local snapshots when a CI host runs low on disk (macOS)                                             |
 | `prune.sh`                        | Reclaim runner disk: stale `_diag` logs and idle `_work/_temp` (dry-run by default)                                   |
 | `docker_cache.py`                 | Keep the Docker build cache under 40 GiB (`CI_DOCKER_CACHE_MAX_GIB`); skipped while busy, up to a day                 |
+| `runner_versions.py`              | Remove runner versions no runner uses: old cached tarballs, shared externals, self-update leftovers                   |
 
 OrbStack ensure is a **host** concern: the job-started hook runs before GitHub
 sets up `jobs.<name>.container`, and the watchdog runs when no job is queued.

@@ -236,6 +236,16 @@ esac
     "$PY" ./docker_cache.py || true
   fi
 
+  # Remove runner versions no runner here still uses, on every tick: cached
+  # tarballs and dependency markers, macOS's ~350 MB .shared-externals-<v>,
+  # and the bin.<v>/externals.<v> a runner's self-update leaves behind. Keeps
+  # the pinned version, every version a runner runs, anything a process still
+  # has open, and everything in a busy runner's directory. Silent unless it
+  # removed something.
+  if [[ -n "$PY" && -f ./runner_versions.py ]]; then
+    "$PY" ./runner_versions.py || true
+  fi
+
   # Reclaim runner disk under real pressure, on every platform. prune.sh has
   # existed for months and nothing ever called it, so a host filled up until a
   # job failed — and it fails in a way that does not mention disk at all: apt
