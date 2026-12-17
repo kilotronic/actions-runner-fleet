@@ -13,7 +13,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_runner_version import pinned_version
 
 REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "_runner_arch.sh"
@@ -120,7 +119,12 @@ def test_installer_downloads_the_build_for_this_machine(
 ):
     r = _configuration(tmp_path, installer, machine)
     assert (r.returncode, r.stderr) == (0, ""), r.stderr
-    v = pinned_version()
+    v = subprocess.run(
+        [BASH, "-c", f'. "{VERSION}" && echo "$RUNNER_VERSION"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
     assert f"/v{v}/actions-runner-{build}-{v}.tar.gz" in r.stdout
 
 

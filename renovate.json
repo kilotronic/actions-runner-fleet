@@ -6,7 +6,7 @@
   ],
   "customManagers": [
     {
-      "description": "The GitHub Actions runner release the installers download, pinned once in _runner_version.sh. Release tags are v2.339.1; the pin is 2.339.1.",
+      "description": "The GitHub Actions runner release the installers download, pinned once in _runner_version.sh. Release tags carry a leading v; the pin does not.",
       "customType": "regex",
       "managerFilePatterns": ["/^_runner_version\\.sh$/"],
       "matchStrings": [
