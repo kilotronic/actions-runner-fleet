@@ -34,8 +34,8 @@ RUNNER_ARCH="$(runner_build osx)" || {
   echo "error: the GitHub Actions runner has no macOS build for $(uname -m)" >&2
   exit 1
 }
-RUNNER_TARBALL="actions-runner-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
-RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
+RUNNER_TARBALL="$(runner_tarball "$RUNNER_ARCH")"
+RUNNER_URL="$(runner_url "$RUNNER_ARCH")"
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -151,9 +151,9 @@ fi
 
 # Verify checksum (every run, not just on download)
 info "Verifying checksum..."
-RELEASE_BODY=$(gh api "repos/actions/runner/releases/tags/v${RUNNER_VERSION}" --jq '.body')
-EXPECTED_HASH=$(echo "$RELEASE_BODY" | sed -n "s/.*<!-- BEGIN SHA ${RUNNER_ARCH} -->\([a-f0-9]*\)<!-- END SHA.*/\1/p")
-[[ -n "$EXPECTED_HASH" ]] || die "Could not extract checksum from release notes"
+RELEASE_NOTES="$(runner_notes)"
+EXPECTED_HASH="$(runner_sha "$RUNNER_ARCH" <<<"$RELEASE_NOTES")" \
+  || die "Could not extract checksum from release notes"
 ACTUAL_HASH=$(shasum -a 256 "$CACHE_DIR/$RUNNER_TARBALL" | awk '{print $1}')
 if [[ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]]; then
   rm -f "$CACHE_DIR/$RUNNER_TARBALL"

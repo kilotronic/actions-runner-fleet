@@ -2,13 +2,20 @@
 # Which GitHub Actions runner build this machine needs. Shared by install.sh and
 # install-linux.sh.
 #
-# The runner release ships one build per OS and architecture: linux-x64,
-# linux-arm64, linux-arm, osx-x64 and osx-arm64. Both installers used to
+# The runner release ships one build per OS and architecture; RUNNER_BUILDS
+# below are the ones the installers can pick. Releases stopped shipping
+# linux-arm (32-bit ARM) from 2.339.0, so an armv7l machine is refused here
+# instead of being sent to a download that does not exist. Both installers used to
 # hardcode theirs — linux-x64 and osx-arm64 — so an ARM Linux machine or an
 # Intel Mac downloaded a runner it could not execute, and the install died at
 # config.sh.
 #
 # Usage: . "$SCRIPT_DIR/_runner_arch.sh"; RUNNER_ARCH="$(runner_build linux)"
+
+# Every build runner_build can print. check-runner-release.sh checks that the
+# pinned release carries a checksum for each.
+# shellcheck disable=SC2034 # used by check-runner-release.sh
+RUNNER_BUILDS=(linux-x64 linux-arm64 osx-x64 osx-arm64)
 
 # runner_build <linux|osx>: print the release build for this machine, or print
 # nothing and return 1 if the runner has no build for it.
@@ -23,7 +30,6 @@ runner_build() {
   case "$os:$machine" in
     *:x86_64 | *:amd64) echo "$os-x64" ;;
     *:aarch64 | *:arm64) echo "$os-arm64" ;;
-    linux:armv7l | linux:armv6l) echo "linux-arm" ;;
     *) return 1 ;;
   esac
 }

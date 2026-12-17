@@ -122,6 +122,22 @@ jobs:
       - name: Job-started hook sandbox
         run: ./test-job-started-hook.sh
 
+  # The pinned runner release (_runner_version.sh) has what the installers need: its notes carry a SHA-256
+  # for every build they can pick, and one downloaded archive (osx-arm64, the smallest, about 90 MB) matches
+  # its checksum. Renovate's runner bumps merge on green, so this is what stops one the installers cannot
+  # verify. The workflow's token keeps the release lookup off the unauthenticated rate limit.
+  runner-release:
+    name: Runner release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the pinned runner release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./check-runner-release.sh --download osx-arm64
+
   # The one summary check: every job above must succeed.
   ci:
     name: ci
@@ -135,6 +151,7 @@ jobs:
         prek,
         python-tests,
         validate,
+        runner-release,
       ]
     if: always()
     steps:
