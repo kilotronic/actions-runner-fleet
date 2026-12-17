@@ -86,8 +86,9 @@ def upsert_env(text: str, updates: dict) -> str | None:
 
 
 # .env keys every runner gets unless its repo's own env sets the key. Runners
-# run as the host's own user, so without this any job could use that user's
-# SSH agent and its keys. The runner unsets, for its jobs, a variable whose
+# run as the host's own user, so without this every job is handed that user's
+# SSH agent and its keys (only the variable goes: a job can still find the
+# socket if it looks). The runner unsets, for its jobs, a variable whose
 # .env value is empty (`SSH_AUTH_SOCK=`). A repo opts back in by setting
 # SSH_AUTH_SOCK to a socket path in its `[repos."o/r"] env`.
 DEFAULT_ENV = {"SSH_AUTH_SOCK": ""}

@@ -91,15 +91,19 @@ kit writes itself or its hooks rely on (`TMPDIR`, `CI_SLOTS`, `HOME`, `PATH`,
 `ACTIONS_RUNNER_*`, ...) are refused. Removing a label leaves it on runners
 already registered, as with host labels; remove it there by hand.
 Removing a key from `env` leaves it in installed runners' `.env`; delete it
-there by hand. A kit too old to know `repos` ignores the table.
+there by hand (except `SSH_AUTH_SOCK`, which goes back to empty, below). A kit
+too old to know `repos` ignores the table.
 
-### The host's SSH agent is hidden from jobs
+### Jobs are not given the host's SSH agent
 
-Runners run as the host's own user, so a job could otherwise use that user's
-SSH agent and every key in it. Every runner's `.env`, label-only pools
+Runners run as the host's own user, so a job would otherwise be handed that
+user's SSH agent and every key in it. Every runner's `.env`, label-only pools
 included, gets `SSH_AUTH_SOCK=`; the runner unsets a variable with an empty
-`.env` value for its jobs. A repo whose jobs need an agent opts back in by
-naming the socket in its `env`:
+`.env` value for its jobs. This removes only the variable: a job runs as the
+same user and can still find the socket if it goes looking (`launchctl getenv`,
+`$XDG_RUNTIME_DIR`), so it keeps ordinary tools and actions off the agent and
+is no wall against a hostile job. A repo whose jobs need an agent opts its main
+runners back in (its pools keep it hidden) by naming the socket in its `env`:
 
 ```toml
 [repos."acme/app"]
