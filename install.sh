@@ -21,8 +21,10 @@ set -euo pipefail
 
 # ── Configuration ────────────────────────────────────────────────────────────
 
-RUNNER_VERSION="2.336.0"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# The runner release to install, pinned in one place (see _runner_version.sh).
+# shellcheck source=_runner_version.sh
+. "$SCRIPT_DIR/_runner_version.sh"
 # The runner build must match this machine's architecture (see _runner_arch.sh).
 # shellcheck source=_runner_arch.sh
 . "$SCRIPT_DIR/_runner_arch.sh"

@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "_runner_arch.sh"
 # The installers source this too; a kit without it dies before the arch check.
 RENDER = REPO / "_render.sh"
+# And the one runner version pin.
+VERSION = REPO / "_runner_version.sh"
 BASH = shutil.which("bash")
 INSTALLERS = ["install-linux.sh", "install.sh"]
 
@@ -88,6 +90,7 @@ def _configuration(tmp_path, installer, machine, arm64_hw=None):
     shutil.copy(REPO / installer, kit / installer)
     shutil.copy(HELPER, kit / "_runner_arch.sh")
     shutil.copy(RENDER, kit / "_render.sh")
+    shutil.copy(VERSION, kit / "_runner_version.sh")
     script = (
         'source <(sed -n "/^# ── Configuration/,/^# ── Helpers/p" "$0") && '
         'echo "$RUNNER_URL"'
@@ -116,7 +119,13 @@ def test_installer_downloads_the_build_for_this_machine(
 ):
     r = _configuration(tmp_path, installer, machine)
     assert (r.returncode, r.stderr) == (0, ""), r.stderr
-    assert f"/v2.336.0/actions-runner-{build}-2.336.0.tar.gz" in r.stdout
+    v = subprocess.run(
+        [BASH, "-c", f'. "{VERSION}" && echo "$RUNNER_VERSION"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert f"/v{v}/actions-runner-{build}-{v}.tar.gz" in r.stdout
 
 
 def test_installer_stops_clearly_on_an_unsupported_machine(tmp_path):
