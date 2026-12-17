@@ -85,6 +85,14 @@ def upsert_env(text: str, updates: dict) -> str | None:
     return "\n".join(lines) + "\n"
 
 
+# .env keys every runner gets unless its repo's own env sets the key. Runners
+# run as the host's own user, so without this any job could use that user's
+# SSH agent and its keys. The runner unsets, for its jobs, a variable whose
+# .env value is empty (`SSH_AUTH_SOCK=`). A repo opts back in by setting
+# SSH_AUTH_SOCK to a socket path in its `[repos."o/r"] env`.
+DEFAULT_ENV = {"SSH_AUTH_SOCK": ""}
+
+
 def runner_labels(host_labels, repo_labels) -> tuple[str, ...]:
     """A main runner's custom labels: the host's, then its repo's own. Pure."""
     return tuple(dict.fromkeys([*host_labels, *repo_labels]))
@@ -118,8 +126,13 @@ def runner_env_updates(
 
     repo_env is the repo's own keys (runners.toml `[repos."o/r"] env`), for
     its main runners only, with `{dir}` replaced by the runner's directory.
+    DEFAULT_ENV (the hidden SSH agent) goes to every runner; a repo's own value
+    for the same key replaces it.
     """
-    updates: dict[str, str | None] = {"TMPDIR": str(RUNNER_BASE / dirname / "_tmp")}
+    updates: dict[str, str | None] = {
+        "TMPDIR": str(RUNNER_BASE / dirname / "_tmp"),
+        **DEFAULT_ENV,
+    }
     if not pool:
         for key, value in (repo_env or {}).items():
             updates[key] = value.replace("{dir}", str(RUNNER_BASE / dirname))
@@ -822,8 +835,8 @@ def install_runners(
     labels: a pool runner takes no CI slot, and registers with its label alone.
 
     Exports EXTRA_ENV (KEY=value lines, `{dir}` left for the installer to fill
-    with each runner's directory) so a new main runner's first job already has
-    its repo's .env keys.
+    with each runner's directory) so a new runner's first job already has
+    DEFAULT_ENV and, on a main runner, its repo's .env keys.
     """
     suffix = "" if IS_MAC else "-linux"
     cmd = [str(SCRIPT_DIR / f"install{suffix}.sh"), repo, str(desired)]
@@ -848,8 +861,8 @@ def install_runners(
             exports["E2E_WORKERS_OVERRIDE"] = str(e2e_workers)
         if extra_labels:
             exports["EXTRA_LABELS"] = ",".join(extra_labels)
-        if repo_env:
-            exports["EXTRA_ENV"] = "\n".join(f"{k}={v}" for k, v in repo_env.items())
+    extra_env = {**DEFAULT_ENV, **((repo_env or {}) if pool is None else {})}
+    exports["EXTRA_ENV"] = "\n".join(f"{k}={v}" for k, v in extra_env.items())
     if work_root:
         exports["WORK_ROOT"] = work_root
     env = {k: v for k, v in os.environ.items() if k not in managed} | exports

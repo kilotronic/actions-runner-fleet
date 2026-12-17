@@ -31,3 +31,6 @@ ollama_serve = true  # opt-in: publish local ollama to the tailnet via tailscale
 [repos."acme/app"]
 labels = ["fly"]
 env = { AZURE_CONFIG_DIR = "{dir}/_tmp/azure" }
+# Every runner's jobs have the host's SSH agent hidden (SSH_AUTH_SOCK= in its
+# .env). To let a repo's jobs use an agent, name a socket path that never moves:
+# env = { SSH_AUTH_SOCK = "/run/user/1000/ssh-agent.sock" }

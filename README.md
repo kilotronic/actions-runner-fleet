@@ -93,6 +93,27 @@ already registered, as with host labels; remove it there by hand.
 Removing a key from `env` leaves it in installed runners' `.env`; delete it
 there by hand. A kit too old to know `repos` ignores the table.
 
+### The host's SSH agent is hidden from jobs
+
+Runners run as the host's own user, so a job could otherwise use that user's
+SSH agent and every key in it. Every runner's `.env`, label-only pools
+included, gets `SSH_AUTH_SOCK=`; the runner unsets a variable with an empty
+`.env` value for its jobs. A repo whose jobs need an agent opts back in by
+naming the socket in its `env`:
+
+```toml
+[repos."acme/app"]
+env = { SSH_AUTH_SOCK = "/run/user/1000/ssh-agent.sock" }
+```
+
+The value is written as it is (no `~` or `$VAR`), so it must be a path that
+stays the same across logins and reboots; macOS's own agent socket under
+`/private/tmp/com.apple.launchd.*` changes at every login and is no use here.
+`SSH_AUTH_SOCK = ""` in a repo's `env` is the same as the default.
+Existing runners get the line on the next maintenance update, which restarts
+each idle runner; a busy one keeps its old environment until a later update
+finds it idle.
+
 `ollama_serve = true` on a host publishes that box's local ollama
 (127.0.0.1:11434) to the tailnet via `tailscale serve`. Dropping the key tears
 the forwarder down. ollama's API is unauthenticated; restrict who can connect
