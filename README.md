@@ -191,8 +191,9 @@ it registers runners through `gh`.
   `sudo apt-get install -y git gh`. The installer installs Docker, Python and
   everything else it needs.
 
-Runners install on macOS (Apple silicon or Intel) and on Linux (x64, arm64 or
-32-bit arm); the installer picks the matching runner build.
+Runners install on macOS (Apple silicon or Intel) and on Linux (x64 or arm64);
+the installer picks the matching runner build. The runner releases no longer
+ship a 32-bit ARM build, so the installer refuses an armv7l machine.
 
 1. Copy `runners.toml.example` to `~/.config/actions-runner/runners.toml` and
    edit host keys (`hostname -s`) and `owner/repo` counts.
