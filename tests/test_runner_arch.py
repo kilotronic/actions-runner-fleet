@@ -74,6 +74,28 @@ def test_runner_build_matches_the_machine(
     assert (r.returncode, r.stdout.strip(), r.stderr) == (0, expected, "")
 
 
+def test_every_build_runner_build_prints_is_in_runner_builds(tmp_path):
+    """check-runner-release.sh checks the release only for RUNNER_BUILDS; a
+    build the case can print but the list leaves out would go unchecked."""
+    builds = subprocess.run(
+        [BASH, "-c", f'. "{HELPER}"; echo "${{RUNNER_BUILDS[@]}}"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    machines = ["x86_64", "amd64", "aarch64", "arm64", "armv7l", "armv6l", "i686"]
+    printed = set()
+    for os_name in ("linux", "osx"):
+        for machine in machines:
+            for hw in (None, "0", "1"):
+                d = tmp_path / f"{os_name}-{machine}-{hw}"
+                d.mkdir()
+                r = _runner_build(d, os_name, machine, hw)
+                if r.returncode == 0:
+                    printed.add(r.stdout.strip())
+    assert printed == set(builds)
+
+
 @pytest.mark.parametrize(
     "os_name,machine",
     [("linux", "riscv64"), ("linux", "armv7l"), ("linux", "armv6l"), ("osx", "armv7l")],

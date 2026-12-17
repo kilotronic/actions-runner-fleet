@@ -4,7 +4,7 @@
 #
 # The runner release ships one build per OS and architecture; RUNNER_BUILDS
 # below are the ones the installers can pick. Releases stopped shipping
-# linux-arm (32-bit ARM) after 2.335.0, so an armv7l machine is refused here
+# linux-arm (32-bit ARM) from 2.339.0, so an armv7l machine is refused here
 # instead of being sent to a download that does not exist. Both installers used to
 # hardcode theirs — linux-x64 and osx-arm64 — so an ARM Linux machine or an
 # Intel Mac downloaded a runner it could not execute, and the install died at
