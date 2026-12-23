@@ -185,12 +185,45 @@ def test_maintenance_under_way_is_waited_for(host):
     assert host.online == set()
 
 
-def test_a_runner_online_again_is_not_listed_as_paused(host):
+def test_a_runner_slow_to_stop_comes_back(host, monkeypatch):
+    """launchd answers "in progress" and shows the service until the runner has
+    exited; starting it again fails until then."""
+    leaving = set()
+
+    def ask(rid):
+        leaving.add(rid)
+        return False
+
+    monkeypatch.setattr(host.lw, "pause_service", ask)
+    monkeypatch.setattr(host.lw, "resume_service", lambda rid: False)
+    (host.base / ".hold").write_text(str(int(time.time()) + 600))
+    host.lw.tick()
+    assert leaving == {"app-1", "app-2", "app-gate-1"}
+    host.lw.release()  # all three still on their way out
+    host.online.clear()
+    monkeypatch.setattr(host.lw, "resume_service", host.resume)
+    host.lw.tick()
+    assert host.online == {"app-1", "app-2", "app-gate-1"}
+
+
+def test_a_runner_the_lid_watchdog_paused_stays_its_own(host):
+    """In both lists, it would stay in the lid's while online, and the lid
+    watchdog would never pause it again."""
+    (host.base / "lid-watchdog.state").write_text('{"paused": ["app-1"]}')
+    host.lw.hold(60)
+    assert host.online == set()
+    assert host.lw.load_state()[1] == ["app-2", "app-gate-1"]
+
+
+def test_a_runner_online_again_is_not_listed_as_paused(host, monkeypatch):
     """A reboot starts every service; a listed one would escape load shedding."""
     host.lw.hold(60)
     host.online |= {"app-1", "app-2", "app-gate-1"}
     (host.base / ".hold").unlink()
     host.load = 1.0  # neither high nor low
+    host.lw.tick()
+    later = time.time() + host.lw.runner_fleet.ONLINE_AGAIN_SECONDS + 1
+    monkeypatch.setattr(host.lw.time, "time", lambda: later)
     host.lw.tick()
     assert host.lw.load_state()[1] == []
 

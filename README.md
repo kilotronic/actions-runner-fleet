@@ -229,8 +229,9 @@ moment; it then waits for that one too. Its one gap is the load watchdog's own: 
 moment a runner is stopped, before anything of it runs, can be lost and need a re-run.
 
 A hold always ends by itself, so a crash or a forgotten hold never leaves the host out of use: within a minute of its
-end the load watchdog's timer brings the runners back (main runners once load is low). Maintenance (`update-host.sh`) does nothing
-while a hold lasts. `./load-watchdog.py --status` shows it. A host with `.no-load-watchdog` cannot be held.
+end the load watchdog's timer brings the runners back (main runners once load is low). Maintenance (`update-host.sh`)
+does nothing while a hold lasts. After a reboot the runners start again and can take jobs until the timer's first tick,
+about a minute later; run `--hold` again to know when the host is free. `./load-watchdog.py --status` shows it. A host with `.no-load-watchdog` cannot be held.
 
 ## Removing runners
 

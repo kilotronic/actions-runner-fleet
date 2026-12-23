@@ -321,7 +321,9 @@ class PowerTickTest(FakeLaptop):
         self.tick_at(GRACE + MIN, pmset=ON_AC)
         self.assertEqual(self.resumed_calls, ["r-1", "r-2"])
         self.assertEqual(self.offline(), [])
-        self.assertEqual(self.saved(), {"paused": [], "on_battery_since": None})
+        self.assertEqual(
+            self.saved(), {"paused": [], "on_battery_since": None, "online_since": {}}
+        )
         # Unplugged again, the grace starts over.
         self.tick_at(2 * HOUR, pmset=ON_BATTERY)
         self.tick_at(2 * HOUR + GRACE)
@@ -427,6 +429,25 @@ class MaintenanceHoldTest(FakeLaptop):
         self.held_until = None
         self.tick_at(GRACE + 120)
         self.assertEqual(self.resumed_calls, ["r-1", "r-2"])
+
+
+class OnlineAgainTest(FakeLaptop):
+    def test_a_runner_a_reboot_brought_back_is_paused_again(self):
+        """Still listed as paused, it would take jobs with the lid shut."""
+        self.tick_at(0, pmset=ON_BATTERY)
+        self.tick_at(GRACE + 1)
+        self.assertEqual(self.offline(), ["r-1", "r-2"])
+        self.online = set(self.RUNNERS)
+        self.tick_at(GRACE + 60)
+        self.tick_at(GRACE + 60 + lidwd.runner_fleet.ONLINE_AGAIN_SECONDS)
+        self.assertEqual(self.offline(), ["r-1", "r-2"])
+
+    def test_a_runner_the_load_watchdog_paused_stays_its_own(self):
+        """In both lists, one of the two would list it while it is online."""
+        (self.base / "load-watchdog.state").write_text('{"paused": ["r-1"]}')
+        self.tick_at(0, pmset=ON_BATTERY)
+        self.tick_at(GRACE + 1)
+        self.assertEqual(self.paused_calls, ["r-2"])
 
 
 class LoadWatchdogHoldTest(FakeLaptop):

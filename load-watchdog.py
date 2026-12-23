@@ -139,11 +139,27 @@ def load_state():
         return 0, []
 
 
-def save_state(high_ticks, paused):
+def _state_key(path, key, default):
+    """One key of a watchdog's state file, `default` when absent or unreadable."""
+    try:
+        return type(default)(json.loads(path.read_text()).get(key, default))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return default
+
+
+def save_state(high_ticks, paused, online_since=None):
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     # Replaced whole: a file cut short by Ctrl-C would forget the paused runners.
     new = STATE_FILE.with_suffix(".state.new")
-    new.write_text(json.dumps({"high_ticks": high_ticks, "paused": sorted(paused)}))
+    new.write_text(
+        json.dumps(
+            {
+                "high_ticks": high_ticks,
+                "paused": sorted(paused),
+                "online_since": online_since or {},
+            }
+        )
+    )
     new.replace(STATE_FILE)
 
 
@@ -310,11 +326,16 @@ def log(msg):
 
 
 def plan_now():
-    """(load, high_ticks, paused, {id: dir}, idle ids, Plan) for this moment."""
+    """(load, high_ticks, paused, online_since, {id: dir}, idle ids, Plan) for
+    this moment."""
     load = per_core_load()
     high_ticks, paused = load_state()
-    # One that is online was started by something else (a reboot, a person).
-    paused = [rid for rid in paused if not service_active(rid)]
+    paused, online_since = runner_fleet.drop_online_again(
+        paused,
+        _state_key(STATE_FILE, "online_since", {}),
+        {rid for rid in paused if service_active(rid)},
+        time.time(),
+    )
     fleet = runner_fleet.discover_runners(base_dir=BASE_DIR)
     runners = {r.dir.name: r.dir for r in fleet}
     held = hold_until() is not None
@@ -329,7 +350,7 @@ def plan_now():
             pools = {r.dir.name for r in fleet if runner_fleet.is_pool_runner(r)}
             back = set(plan.to_resume) | (pools & set(paused))
             plan = plan._replace(to_resume=sorted(back))
-    return load, high_ticks, paused, runners, idle, plan
+    return load, high_ticks, paused, online_since, runners, idle, plan
 
 
 def tick(dry_run=False):
@@ -344,7 +365,7 @@ def tick(dry_run=False):
 
 
 def _tick(dry_run):
-    load, high_ticks, paused, runners, idle, plan = plan_now()
+    load, high_ticks, paused, online_since, runners, idle, plan = plan_now()
 
     if dry_run:
         print(
@@ -358,22 +379,28 @@ def _tick(dry_run):
 
     done_pause, done_resume = [], []
     new_paused = set(paused)
+    # One the lid watchdog lists is stopped too, but stays its own to bring back:
+    # in both lists, one of the two would go on listing it while it is online.
+    lid_paused = _state_key(BASE_DIR / "lid-watchdog.state", "paused", [])
     for rid in plan.to_pause:
         # Re-check idle (fresh ps) immediately before stopping, to shrink the
         # window where a job was assigned between the scan above and the stop.
         if rid not in runners or not runner_idle(runners[rid]):
             continue
-        # Recorded before the stop: interrupted after it, nothing would know to
-        # bring the runner back.
-        save_state(plan.high_ticks, new_paused | {rid})
-        if pause_service(rid) or not service_active(rid):
-            done_pause.append(rid)
+        # Recorded before the stop, and whatever it answers: interrupted, or told
+        # "in progress", nothing else would know to bring the runner back. One
+        # that never stopped leaves the list by drop_online_again.
+        if rid not in lid_paused:
             new_paused.add(rid)
+            save_state(plan.high_ticks, new_paused, online_since)
+        if pause_service(rid):
+            done_pause.append(rid)
     for rid in plan.to_resume:
         if resume_service(rid):
             done_resume.append(rid)
             new_paused.discard(rid)
-    save_state(plan.high_ticks, new_paused)
+            online_since.pop(rid, None)
+    save_state(plan.high_ticks, new_paused, online_since)
 
     if done_pause or done_resume:
         log(
@@ -483,7 +510,7 @@ def uninstall_timer():
 
 
 def status():
-    load, high_ticks, paused, runners, idle, plan = plan_now()
+    load, high_ticks, paused, _, runners, idle, plan = plan_now()
     until = hold_until()
     print(f"host load (per-core): {load:.2f}   thresholds: pause>{HIGH} resume<{LOW}")
     print(f"runners: {sorted(runners)}")
