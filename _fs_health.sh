@@ -16,6 +16,7 @@
 # accumulates until something unrelated breaks.
 #
 # Usage: . "$SCRIPT_DIR/_fs_health.sh"; fs_report tmp /tmp 1 85 "note"
+#        write_report writes "$HOME/actions-runner"
 
 # fs_report <label> <path> <min-free-gib> <max-used-pct> [low-note]
 #
@@ -42,4 +43,32 @@ fs_report() {
     line="  $label: ${avail}GiB free, ${used}% used on $path$ram"
   fi
   printf '%s\n' "$line"
+}
+
+# write_report <label> <dir>
+#
+# How long one small write takes to reach the disk under <dir>. A disk can copy
+# large files at full speed and still hold a single 4 KiB write for seconds.
+# Package installs, databases and git make thousands of those, so jobs run
+# several times slower while every throughput test looks healthy. Hence the
+# worst of 40 writes beside the median. SLOW is a worst of CI_SLOW_WRITE_MS
+# (default 1000) or more. Run it twice before blaming the disk: jobs under way
+# share it. Stops after 10 seconds.
+write_report() {
+  python3 - "$1" "$2" "${CI_SLOW_WRITE_MS:-1000}" <<'PY' 2>/dev/null || true
+import os, sys, tempfile, time
+
+label, path, slow = sys.argv[1], sys.argv[2], float(sys.argv[3])
+times, start = [], time.monotonic()
+with tempfile.NamedTemporaryFile(dir=path, prefix=".write-probe-") as f:
+    while len(times) < 40 and time.monotonic() - start < 10:
+        before = time.monotonic()
+        f.write(b"x" * 4096)
+        f.flush()
+        os.fsync(f.fileno())
+        times.append((time.monotonic() - before) * 1000)
+median, worst = sorted(times)[len(times) // 2], max(times)
+state = "SLOW — " if worst >= slow else ""
+print(f"  {label}: {state}small writes take {median:.1f} ms, worst {worst:.0f} ms on {path}")
+PY
 }
