@@ -154,7 +154,7 @@ before it plays.
 | Tool                              | What it does                                                                                                          |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `apply.py`                        | Converge local runners to the TOML (add / re-register / idle-guarded remove), then restart hung listeners             |
-| `load-watchdog.py`                | Pause idle listeners when per-core load is high; resume when it drops                                                 |
+| `load-watchdog.py`                | Pause idle listeners when per-core load is high; resume when it drops. `--hold` keeps the host off new jobs           |
 | `lid-watchdog.py`                 | Pause idle listeners on a laptop whose lid is closed, or that has been on battery for 30 min (macOS; no-op elsewhere) |
 | `maintenance-timer.py`            | Every 2h and after each job: `update-host.sh`, so hosts self-heal                                                     |
 | `runner_timers.py`                | Shared launchd / systemd `--user` installer                                                                           |
@@ -211,6 +211,24 @@ Keep each host's checkout on `main`. `update-host.sh` only fast-forwards the
 branch the checkout is on, and it exits quietly, skipping convergence too, when
 that branch has no upstream or cannot fast-forward. A host left on a merged
 feature branch stops updating without an error.
+
+## Taking a host off new jobs
+
+Before you work on a host (an update that needs a reboot, a disk to clear), hold it:
+
+```sh
+./load-watchdog.py --hold 60    # no new job for up to 60 minutes; returns once no runner is online
+./load-watchdog.py --release    # take jobs again now
+```
+
+A job under way finishes; each runner then goes offline, still registered, and GitHub sends its next job
+elsewhere or queues it. Waiting for a host to be free by itself does not work while jobs queue: a runner gets its next
+job within seconds of the last. The command looks every second, so a runner can still take one more job in that
+moment; it then waits for that one too.
+
+A hold always ends by itself, so a crash or a forgotten hold never leaves the host out of use: within a minute of its
+end the load watchdog's timer brings the runners back, once load is low. Maintenance (`update-host.sh`) does nothing
+while a hold lasts. `./load-watchdog.py --status` shows it. A host with `.no-load-watchdog` cannot be held.
 
 ## Removing runners
 

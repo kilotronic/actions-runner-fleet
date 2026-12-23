@@ -161,6 +161,7 @@ def decide(
     load_paused=(),
     battery_for=None,
     grace=BATTERY_GRACE_SECONDS,
+    held=False,
 ):
     """Decide what to pause/resume this tick. Pure: same inputs → same Plan.
 
@@ -171,6 +172,8 @@ def decide(
                  those here, or the two watchdogs fight
     battery_for  seconds this host has been on battery; None on AC, with no
                  battery, or with the battery condition opted out
+    held         True while load-watchdog.py --hold keeps the host off new
+                 jobs: resume nothing
 
     Either condition pauses. Resuming needs both released and the lid known
     to be open: an unreadable lid may be shut, so it resumes nothing.
@@ -179,7 +182,7 @@ def decide(
 
     if hold_reason(lid_closed, battery_for, grace=grace):
         return Plan(to_pause=sorted(idle - paused), to_resume=[])
-    if lid_closed is None:
+    if lid_closed is None or held:
         return Plan(to_pause=[], to_resume=[])
     return Plan(to_pause=[], to_resume=sorted(paused - load_paused))
 
@@ -303,6 +306,7 @@ def tick(dry_run=False):
         idle,
         load_paused=load_watchdog_paused(),
         battery_for=power.seconds,
+        held=lw.hold_until() is not None,
     )
 
     if dry_run:
@@ -383,6 +387,7 @@ def status():
         idle,
         load_paused=load_watchdog_paused(),
         battery_for=power.seconds,
+        held=lw.hold_until() is not None,
     )
     grace = _minutes(BATTERY_GRACE_SECONDS)
     print(f"lid_closed: {lid_closed}   (None = not a laptop / not macOS)")

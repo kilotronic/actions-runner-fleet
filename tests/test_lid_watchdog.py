@@ -196,12 +196,14 @@ class FakeLaptop(unittest.TestCase):
         self.busy_by_the_stop = set()
         self.online = set(self.RUNNERS)
         self.paused_calls, self.resumed_calls = [], []
+        self.held_until = None  # load-watchdog.py --hold
         fake_lw = SimpleNamespace(
             discover_runners=lambda: {r: self.base / r for r in self.RUNNERS},
             service_active=lambda rid: rid in self.online,
             runner_idle=self._runner_idle,
             pause_service=self._pause,
             resume_service=self._resume,
+            hold_until=lambda: self.held_until,
         )
         self._patch(lidwd, "IS_MAC", True)
         self._patch(lidwd, "STATE_FILE", self.base / "lid-watchdog.state")
@@ -413,6 +415,20 @@ class PowerTickTest(FakeLaptop):
         self.assertEqual(self.offline(), [])
 
 
+class MaintenanceHoldTest(FakeLaptop):
+    """load-watchdog.py --hold keeps the host off new jobs; opening the lid must not end it."""
+
+    def test_nothing_is_resumed_while_held(self):
+        self.tick_at(0, pmset=ON_BATTERY)
+        self.tick_at(GRACE + 1)
+        self.held_until = T0 + GRACE + 600
+        self.tick_at(GRACE + 60, pmset=ON_AC)
+        self.assertEqual(self.resumed_calls, [])
+        self.held_until = None
+        self.tick_at(GRACE + 120)
+        self.assertEqual(self.resumed_calls, ["r-1", "r-2"])
+
+
 class LoadWatchdogHoldTest(FakeLaptop):
     """The load watchdog must not resume its own pauses while this watchdog
     holds the host offline on battery. It would undo the hold, and this
@@ -429,6 +445,7 @@ class LoadWatchdogHoldTest(FakeLaptop):
         self._patch(self.lw, "_lidwd", lidwd)
         self._patch(self.lw, "STATE_FILE", self.base / "load-watchdog.state")
         self._patch(self.lw, "OPT_OUT_FILE", self.base / ".no-load-watchdog")
+        self._patch(self.lw, "HOLD_FILE", self.base / ".hold")
         self._patch(self.lw, "LOG_FILE", self.base / "logs" / "load-watchdog.log")
         self._patch(self.lw, "per_core_load", lambda: 0.0)
         # tick() reads runner dirs under BASE_DIR; never the real ~/actions-runner.

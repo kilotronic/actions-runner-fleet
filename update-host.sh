@@ -19,6 +19,9 @@ set -euo pipefail
 
 BASE_DIR="$HOME/actions-runner"
 [[ -e "$BASE_DIR/.no-auto-update" ]] && exit 0
+# Held for maintenance (load-watchdog.py --hold): convergence would start runners again.
+_held="$(cat "$BASE_DIR/.hold" 2>/dev/null || true)"
+[[ "$_held" =~ ^[0-9]+$ ]] && ((_held > $(date +%s))) && exit 0
 
 REPO_DIR="${ACTIONS_RUNNER_REPO:-}"
 [[ -z "$REPO_DIR" && -f "$BASE_DIR/.repo-path" ]] && REPO_DIR="$(<"$BASE_DIR/.repo-path")"

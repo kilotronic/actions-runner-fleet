@@ -96,7 +96,7 @@ teardown_host() {
   # a host down is often in them. Plus anything here the kit did not put there.
   # The inventory under ~/.config/actions-runner is never touched.
   rm -rf "$base/hooks" "$base/.cache" "$base"/.shared-externals-* "$base/.shared-tool-cache" 2>/dev/null || true
-  rm -f "$base/.repo-path" "$base/.update.lock" "$base/.uv-self-update-stamp" "$base"/*.state 2>/dev/null || true
+  rm -f "$base/.repo-path" "$base/.update.lock" "$base/.load-watchdog.lock" "$base/.hold" "$base/.uv-self-update-stamp" "$base"/*.state 2>/dev/null || true
   if rmdir "$base" 2>/dev/null; then
     echo "  removed $base"
   else
