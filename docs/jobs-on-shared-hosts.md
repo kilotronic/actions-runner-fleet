@@ -11,7 +11,7 @@ comes from failures that looked like something else.
   included. Run the server and the browser together in a network of their own, where nothing else can change it:
 
   ```sh
-  sudo unshare --net -- sh -c \
+  sudo -E unshare --net -- sh -c \
     'ip link set lo up && exec sudo -u "$1" -E env "PATH=$2" npm test' sh "$(id -un)" "$PATH"
   ```
 
@@ -30,23 +30,26 @@ comes from failures that looked like something else.
 
 ## Time limits
 
-- **Limit each call that can hang, and say what hung.** A job that ends at its own limit reports only that it was
-  canceled.
+- **Limit each call that can hang, and say what hung.** A job that ends at its own limit says only that time ran
+  out, not on what.
 - **Set `timeout-minutes` well above the slowest host's normal time.** A limit taken from the fastest host ends healthy
   runs on the others. Look at how many tests had passed before calling such a run hung.
 
 ## Canceled runs
 
-- **Use `if: ${{ !cancelled() }}`, not `if: always()`, on a job that only gathers results.** After a cancel, an
-  `always()` job still waits for a runner. While jobs queue it can wait long, and a newer run in the same `concurrency`
-  group waits behind it. (On a cleanup _step_, `always()` is right.) A run already stuck that way ends with
-  `gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/force-cancel`.
-- A job that required checks depend on must still report a failure: `!cancelled()` runs it after a failed job too, so it
-  has to read `needs.*.result` and fail on anything but `success`.
+After a cancel, a job with `if: always()` still waits for a runner. While jobs queue it can wait long, and a newer run
+in the same `concurrency` group waits behind it. (On a cleanup _step_, `always()` is right.)
+
+- **A job no merge depends on** (a summary, an upload): use `if: ${{ !cancelled() }}`, which a cancel skips.
+- **A job that is a required check keeps `always()`**, and fails unless every `needs.*.result` is `success`: GitHub
+  counts a skipped required check as passed, so `!cancelled()` would let a canceled, untested commit merge. Run it on a
+  GitHub-hosted runner or in a [label-only pool](../README.md#label-only-pools), where it does not wait behind the heavy
+  jobs.
+- A run already stuck that way ends with `gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/force-cancel`.
 
 ## Slow jobs
 
-- **Compare the same job on two hosts before changing the job.** `./status.sh` shows how long small writes take; a slow
+- **Compare the same job on two hosts before changing the job.** `./status.sh <owner/repo>` shows how long small writes take; a slow
   answer there slows installs, databases and git, whatever the job does.
 - **Measure the wait and the run apart.** A job's `created_at` to `started_at` is time spent waiting for a runner; more
   runners help only that part.
