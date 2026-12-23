@@ -12,6 +12,7 @@
 # Runs on every invocation (job-completed hook + the 2h github-runner-maintenance
 # timer): pull (ff-only), sync hooks, ensure both timers, then converge runners
 # to runners.toml. Logs to ~/actions-runner/logs/update.log.
+# Does nothing while the host is held (load-watchdog.py --hold).
 # Disable everything: `touch ~/actions-runner/.no-auto-update`.
 # Disable only destructive runner removals: `touch ~/actions-runner/.no-auto-prune`.
 

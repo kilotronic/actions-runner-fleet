@@ -5,6 +5,7 @@ runner gets its next one within seconds of the last. The runners here are
 directories in a temp folder, and starting and stopping one is faked.
 """
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -39,13 +40,17 @@ class Host:
         ):
             monkeypatch.setattr(self.lw, attr, base / name if name else base)
         self.online, self.jobs, self.load = set(), {}, 0.1
+        self.answers = True  # the service manager
         for name in ("app-1", "app-2", "app-gate-1"):
             (base / name).mkdir()
             (base / name / ".runner").write_text(
                 json.dumps({"gitHubUrl": "https://github.com/acme/app"})
             )
             self.online.add(name)
-        monkeypatch.setattr(self.lw, "service_active", lambda r: r in self.online)
+        monkeypatch.setattr(
+            self.lw, "service_active", lambda r: self.answers and r in self.online
+        )
+        monkeypatch.setattr(self.lw, "service_manager_answers", lambda: self.answers)
         monkeypatch.setattr(self.lw, "pause_service", self.pause)
         monkeypatch.setattr(self.lw, "resume_service", self.resume)
         monkeypatch.setattr(self.lw, "per_core_load", lambda: self.load)
@@ -85,7 +90,7 @@ def test_a_hold_waits_for_the_job_under_way(host, capsys):
     host.on_sleep = lambda: host.jobs.clear()
     assert host.lw.hold(60) == 0
     assert host.online == set()
-    assert "waiting for the jobs on: app-1" in capsys.readouterr().out
+    assert "waiting for: app-1" in capsys.readouterr().out
 
 
 def test_low_load_does_not_end_a_hold(host):
@@ -128,6 +133,80 @@ def test_a_hold_that_ends_before_the_job_does_says_so(host):
 def test_a_host_that_opted_out_cannot_be_held(host):
     (host.base / ".no-load-watchdog").touch()
     assert host.lw.hold(60) == 1
+    assert not (host.base / ".hold").exists()
+
+
+def test_a_runner_stopped_before_an_interruption_comes_back(host, monkeypatch):
+    """Ctrl-C or a dropped SSH session can land between two stops."""
+
+    def stop_then_interrupt(rid):
+        host.pause(rid)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(host.lw, "pause_service", stop_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        host.lw.hold(60)
+    assert len(host.online) == 2
+    host.lw.release()
+    assert host.online == {"app-1", "app-2", "app-gate-1"}
+
+
+def test_a_service_manager_that_does_not_answer_is_not_a_free_host(host, capsys):
+    """Under su or sudo there is no user bus, and every runner reads as offline."""
+    host.answers = False
+    assert host.lw.hold(60) == 1
+    assert "held" not in capsys.readouterr().out
+    assert not (host.base / ".hold").exists()
+
+
+def test_a_job_outliving_its_service_is_waited_for(host):
+    host.online.clear()
+    host.jobs["app-1"] = "a job"
+    waited = []
+    host.on_sleep = lambda: (waited.append(1), host.jobs.clear())
+    assert host.lw.hold(60) == 0
+    assert waited
+
+
+def test_maintenance_under_way_is_waited_for(host):
+    """It read .hold before there was one, and can still start a runner."""
+    lock = (host.base / ".update.lock").open("w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    waited = []
+
+    def finish():
+        waited.append(1)
+        host.online.add("app-1")  # its last act
+        lock.close()
+
+    host.on_sleep = finish
+    assert host.lw.hold(60) == 0
+    assert waited
+    assert host.online == set()
+
+
+def test_a_runner_online_again_is_not_listed_as_paused(host):
+    """A reboot starts every service; a listed one would escape load shedding."""
+    host.lw.hold(60)
+    host.online |= {"app-1", "app-2", "app-gate-1"}
+    (host.base / ".hold").unlink()
+    host.load = 1.0  # neither high nor low
+    host.lw.tick()
+    assert host.lw.load_state()[1] == []
+
+
+def test_a_pool_comes_back_after_a_hold_whatever_the_load(host):
+    """Load never takes a pool offline, so it must not keep one there."""
+    host.lw.hold(60)
+    host.load = 5.0
+    host.lw.release()
+    assert host.online == {"app-gate-1"}
+
+
+def test_a_hold_has_no_dry_run(host, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["load-watchdog.py", "--hold", "60", "--dry-run"])
+    with pytest.raises(SystemExit):
+        host.lw.main()
     assert not (host.base / ".hold").exists()
 
 

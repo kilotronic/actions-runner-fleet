@@ -141,9 +141,10 @@ def load_state():
 
 def save_state(high_ticks, paused):
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(
-        json.dumps({"high_ticks": high_ticks, "paused": sorted(paused)})
-    )
+    # Replaced whole: a file cut short by Ctrl-C would forget the paused runners.
+    new = STATE_FILE.with_suffix(".state.new")
+    new.write_text(json.dumps({"high_ticks": high_ticks, "paused": sorted(paused)}))
+    new.replace(STATE_FILE)
 
 
 # ── Hold: keep this host off new jobs for maintenance ─────────────────────────
@@ -261,6 +262,14 @@ def service_active(runner_id):
     )
 
 
+def service_manager_answers():
+    """False where every runner would read as offline whatever its state: under
+    su or sudo, for one, there is no user bus."""
+    if IS_MAC:
+        return _run(["launchctl", "print", f"gui/{os.getuid()}"]) == 0
+    return _run(["systemctl", "--user", "show-environment"]) == 0
+
+
 def pause_service(runner_id):
     """Stop the runner's service (offline, still registered). True on success."""
     if IS_MAC:
@@ -304,18 +313,22 @@ def plan_now():
     """(load, high_ticks, paused, {id: dir}, idle ids, Plan) for this moment."""
     load = per_core_load()
     high_ticks, paused = load_state()
+    # One that is online was started by something else (a reboot, a person).
+    paused = [rid for rid in paused if not service_active(rid)]
     fleet = runner_fleet.discover_runners(base_dir=BASE_DIR)
     runners = {r.dir.name: r.dir for r in fleet}
     held = hold_until() is not None
     idle = idle_runners(fleet, runner_fleet.worker_cmdlines(), pools=held)
     if held:
-        # Whatever the load. Not `idle - paused`: one started again meanwhile
-        # (a reboot, a person) is online and must go offline once more.
         plan = Plan(to_pause=sorted(idle), to_resume=[], high_ticks=0)
     else:
-        plan = decide(
-            load, high_ticks, paused, idle, held_offline=_lid_watchdog_holds()
-        )
+        lid_holds = _lid_watchdog_holds()
+        plan = decide(load, high_ticks, paused, idle, held_offline=lid_holds)
+        if not lid_holds:
+            # Only a hold takes a pool offline, so load must not keep it there.
+            pools = {r.dir.name for r in fleet if runner_fleet.is_pool_runner(r)}
+            back = set(plan.to_resume) | (pools & set(paused))
+            plan = plan._replace(to_resume=sorted(back))
     return load, high_ticks, paused, runners, idle, plan
 
 
@@ -344,16 +357,22 @@ def _tick(dry_run):
         return
 
     done_pause, done_resume = [], []
+    new_paused = set(paused)
     for rid in plan.to_pause:
         # Re-check idle (fresh ps) immediately before stopping, to shrink the
         # window where a job was assigned between the scan above and the stop.
-        if rid in runners and runner_idle(runners[rid]) and pause_service(rid):
+        if rid not in runners or not runner_idle(runners[rid]):
+            continue
+        # Recorded before the stop: interrupted after it, nothing would know to
+        # bring the runner back.
+        save_state(plan.high_ticks, new_paused | {rid})
+        if pause_service(rid) or not service_active(rid):
             done_pause.append(rid)
+            new_paused.add(rid)
     for rid in plan.to_resume:
         if resume_service(rid):
             done_resume.append(rid)
-
-    new_paused = (set(paused) | set(done_pause)) - set(done_resume)
+            new_paused.discard(rid)
     save_state(plan.high_ticks, new_paused)
 
     if done_pause or done_resume:
@@ -362,6 +381,29 @@ def _tick(dry_run):
             f"paused={done_pause or '-'} resumed={done_resume or '-'} "
             f"now_paused={sorted(new_paused) or '-'}"
         )
+
+
+def _maintenance_running():
+    """True while update-host.sh runs. A pass that began before the hold does not
+    know of it, and can still start a runner."""
+    with (BASE_DIR / ".update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
+
+
+def _not_free():
+    """What still keeps a held host in use, for a person to read. Maintenance is
+    asked first, so a runner it starts at the end is still seen."""
+    maintenance = ["maintenance"] if _maintenance_running() else []
+    workers = runner_fleet.worker_cmdlines()
+    return maintenance + [
+        r.dir.name
+        for r in runner_fleet.discover_runners(base_dir=BASE_DIR)
+        if service_active(r.dir.name) or not runner_idle(r.dir, workers)
+    ]
 
 
 def hold(minutes):
@@ -373,6 +415,13 @@ def hold(minutes):
             file=sys.stderr,
         )
         return 1
+    if not service_manager_answers():
+        print(
+            "cannot reach this user's service manager: sign in as the runners' user"
+            " (not through su or sudo) and try again",
+            file=sys.stderr,
+        )
+        return 1
     BASE_DIR.mkdir(parents=True, exist_ok=True)
     until = time.time() + minutes * 60
     HOLD_FILE.write_text(f"{int(until)}\n")
@@ -380,17 +429,16 @@ def hold(minutes):
     waiting = None
     while hold_until() is not None:
         tick()
-        fleet = runner_fleet.discover_runners(base_dir=BASE_DIR)
-        online = [r.dir.name for r in fleet if service_active(r.dir.name)]
-        if not online:
+        in_use = _not_free()
+        if not in_use:
             print(
                 f"held: no runner is online, until {datetime.fromtimestamp(until):%H:%M}"
                 " (--release ends it sooner)"
             )
             return 0
-        if online != waiting:
-            print(f"waiting for the jobs on: {' '.join(online)}", flush=True)
-            waiting = online
+        if in_use != waiting:
+            print(f"waiting for: {' '.join(in_use)}", flush=True)
+            waiting = in_use
         time.sleep(HOLD_POLL_SECONDS)
     print("the hold ended before every runner was offline", file=sys.stderr)
     return 1
@@ -478,6 +526,8 @@ def main():
         help="with --tick: evaluate but change nothing",
     )
     args = ap.parse_args()
+    if args.dry_run and (args.hold is not None or args.release):
+        ap.error("--dry-run goes with --tick")
 
     if args.hold is not None:
         if not 0 < args.hold <= HOLD_MAX_MINUTES:
