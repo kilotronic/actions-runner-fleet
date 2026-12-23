@@ -42,11 +42,9 @@ comes from failures that looked like something else.
 After a cancel, a job with `if: always()` still waits for a runner. While jobs queue it can wait long, and a newer run
 in the same `concurrency` group waits behind it. (On a cleanup _step_, `always()` is right.)
 
-- **A job no merge depends on** (a summary, an upload): use `if: ${{ !cancelled() }}`, which a cancel skips.
-- **A job that is a required check keeps `always()`**, and fails unless every `needs.*.result` is `success`: GitHub
-  counts a skipped required check as passed, so `!cancelled()` would let a canceled, untested commit merge. Run it on a
-  GitHub-hosted runner or in a [label-only pool](../README.md#label-only-pools), where it does not wait behind the heavy
-  jobs.
+- **Use `if: ${{ !cancelled() }}` on a job that gathers other jobs' results**, a required check too, and fail it unless
+  every `needs.*.result` is `success`. In a canceled run GitHub reports it as canceled, which does not pass a required
+  check; only a job skipped in a run that goes on counts as passed.
 - A run already stuck that way ends with `gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/force-cancel`.
 
 ## Slow jobs
