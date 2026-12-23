@@ -59,7 +59,8 @@ like the repo's main runners (idle-guarded removal, the removal cap,
 - Their `.env` sets `CONTAINER_RUNTIME=none`, so a pool job skips the
   job-started OrbStack check, and a busy pool runner never keeps the OrbStack
   watchdog from recovering a wedged runtime.
-- The load watchdog never pauses them. The lid watchdog still does: a laptop
+- The load watchdog never pauses them for load, only for a
+  [hold](#taking-a-host-off-new-jobs). The lid watchdog still does: a laptop
   that is shut or on battery is no place for a job of any size.
 
 A label starts with a letter, must not be a runner default label
@@ -154,7 +155,7 @@ before it plays.
 | Tool                              | What it does                                                                                                          |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `apply.py`                        | Converge local runners to the TOML (add / re-register / idle-guarded remove), then restart hung listeners             |
-| `load-watchdog.py`                | Pause idle listeners when per-core load is high; resume when it drops                                                 |
+| `load-watchdog.py`                | Pause idle listeners when per-core load is high; resume when it drops. `--hold` keeps the host off new jobs           |
 | `lid-watchdog.py`                 | Pause idle listeners on a laptop whose lid is closed, or that has been on battery for 30 min (macOS; no-op elsewhere) |
 | `maintenance-timer.py`            | Every 2h and after each job: `update-host.sh`, so hosts self-heal                                                     |
 | `runner_timers.py`                | Shared launchd / systemd `--user` installer                                                                           |
@@ -212,6 +213,26 @@ branch the checkout is on, and it exits quietly, skipping convergence too, when
 that branch has no upstream or cannot fast-forward. A host left on a merged
 feature branch stops updating without an error.
 
+## Taking a host off new jobs
+
+Before you work on a host (an update that needs a reboot, a disk to clear), hold it:
+
+```sh
+./load-watchdog.py --hold 60    # no new job for up to 60 minutes; returns once no runner is online
+./load-watchdog.py --release    # take jobs again now
+```
+
+A job under way finishes; each runner then goes offline, still registered, and GitHub sends its next job
+elsewhere or queues it. Waiting for a host to be free by itself does not work while jobs queue: a runner gets its next
+job within seconds of the last. The command looks every second, so a runner can still take one more job in that
+moment; it then waits for that one too. Its one gap is the load watchdog's own: a job GitHub hands over at the very
+moment a runner is stopped, before anything of it runs, can be lost and need a re-run.
+
+A hold always ends by itself, so a crash or a forgotten hold never leaves the host out of use: within a minute of its
+end the load watchdog's timer brings the runners back (main runners once load is low). Maintenance (`update-host.sh`)
+does nothing while a hold lasts. After a reboot the runners start again and can take jobs until the timer's first tick,
+about a minute later; run `--hold` again to know when the host is free. `./load-watchdog.py --status` shows it. A host with `.no-load-watchdog` cannot be held.
+
 ## Removing runners
 
 To retire a repo's runners on a host, set its count to `0` in `runners.toml` (or
@@ -245,7 +266,8 @@ GitHub routes work elsewhere, when either
 
 It brings them back once neither holds — lid open, on AC power — except any
 the load watchdog still has offline. The load watchdog, in turn, leaves its
-own paused runners offline while either condition holds. A job that is
+own paused runners offline while either condition holds. Neither resumes any
+during a [hold](#taking-a-host-off-new-jobs). A job that is
 already running is never interrupted. Desktops and minis (no lid, no internal
 battery) and Linux hosts are untouched.
 

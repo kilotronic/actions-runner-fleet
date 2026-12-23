@@ -73,6 +73,27 @@ def is_busy(runner, workers=None):
     return any(needle in ln for ln in workers)
 
 
+# A stopping runner still reads as online until it has exited. Longer than any
+# service manager lets that take, so one online this long was started again.
+ONLINE_AGAIN_SECONDS = 120
+
+
+def drop_online_again(paused, online_since, online, now):
+    """(paused, online_since) without the runners something else brought back.
+
+    A watchdog lists the runners it paused. One started meanwhile (a reboot, a
+    person) must leave the list, or that watchdog never pauses it again. One
+    still on its way out must stay, or nothing would bring it back.
+    `online_since` is {runner id: when a listed one was first seen online}.
+    """
+    since = {r: online_since.get(r, now) for r in paused if r in online}
+    back = {r for r, t in since.items() if now - t >= ONLINE_AGAIN_SECONDS}
+    return (
+        [r for r in paused if r not in back],
+        {r: t for r, t in since.items() if r not in back},
+    )
+
+
 def pool_label(dirname, repo_name):
     """The label-only pool a runner dir belongs to, or None for the repo's main pool.
 
