@@ -9,6 +9,8 @@ volume. A tmpfs /tmp is the one that bites hardest: it is capped far below the
 disk and it spends RAM.
 """
 
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -76,6 +78,34 @@ class TestFsReport:
             tmp_path, "disk /x 40 85 'convergence will prune'", avail_kb=0, used_pct=99
         )
         assert "convergence will prune" in out
+
+
+@pytest.mark.skipif(not BASH, reason="bash not available")
+class TestWriteReport:
+    """A disk that holds one small write for seconds slows every job on it, while
+    copying a large file looks as fast as ever."""
+
+    def report(self, path, slow_ms):
+        return subprocess.run(
+            [BASH, "-c", f'set -euo pipefail; . "{LIB}"; write_report writes "{path}"'],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "CI_SLOW_WRITE_MS": str(slow_ms)},
+        ).stdout
+
+    def test_reports_the_median_and_the_worst_and_leaves_no_file(self, tmp_path):
+        out = self.report(tmp_path, 60_000)
+        assert re.fullmatch(
+            rf"  writes: small writes take [\d.]+ ms, worst \d+ ms on {tmp_path}\n", out
+        )
+        assert list(tmp_path.iterdir()) == []
+
+    def test_flags_a_worst_write_over_the_limit(self, tmp_path):
+        assert "SLOW" in self.report(tmp_path, 0)
+
+    def test_an_unwritable_dir_says_nothing(self, tmp_path):
+        assert self.report(tmp_path / "missing", 1000) == ""
 
 
 class TestInstallersBakeTmpdir:

@@ -38,6 +38,8 @@ KIT_FILES = (
     ".shared-tool-cache",
     ".repo-path",
     ".update.lock",
+    ".load-watchdog.lock",
+    ".hold",
     ".uv-self-update-stamp",
     "load-watchdog.state",
     "runner-health.state",

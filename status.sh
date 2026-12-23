@@ -161,7 +161,7 @@ echo ""
 
 # ── Host health ──────────────────────────────────────────────────────────────
 #
-# Three conditions that degrade a host silently — each was found only after it
+# Conditions that degrade a host silently — each was found only after it
 # had already cost a run, because nothing reported it.
 
 echo "Host health:"
@@ -186,6 +186,9 @@ fs_report disk "$_vol" "${CI_DISK_MIN_FREE_GIB:-40}" "${CI_DISK_MAX_USED_PCT:-85
 # still shares this one, and when it fills the failures land on CI.
 _tmp="${CI_TMP_PATH:-${TMPDIR:-/tmp}}"
 fs_report tmp "$_tmp" "${CI_TMP_MIN_FREE_GIB:-1}" "${CI_TMP_MAX_USED_PCT:-85}"
+
+# Free space says nothing about speed; see write_report.
+write_report writes "$HOME/actions-runner"
 
 # Service-file drift. The installers skip an already-configured runner, so a
 # unit or plist from an older kit is never rewritten by them; apply.py converges

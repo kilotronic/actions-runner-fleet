@@ -12,6 +12,7 @@
 # Runs on every invocation (job-completed hook + the 2h github-runner-maintenance
 # timer): pull (ff-only), sync hooks, ensure both timers, then converge runners
 # to runners.toml. Logs to ~/actions-runner/logs/update.log.
+# Does nothing while the host is held (load-watchdog.py --hold).
 # Disable everything: `touch ~/actions-runner/.no-auto-update`.
 # Disable only destructive runner removals: `touch ~/actions-runner/.no-auto-prune`.
 
@@ -19,6 +20,9 @@ set -euo pipefail
 
 BASE_DIR="$HOME/actions-runner"
 [[ -e "$BASE_DIR/.no-auto-update" ]] && exit 0
+# Held for maintenance (load-watchdog.py --hold): convergence would start runners again.
+_held="$(cat "$BASE_DIR/.hold" 2>/dev/null || true)"
+[[ "$_held" =~ ^[0-9]+$ ]] && ((_held > $(date +%s))) && exit 0
 
 REPO_DIR="${ACTIONS_RUNNER_REPO:-}"
 [[ -z "$REPO_DIR" && -f "$BASE_DIR/.repo-path" ]] && REPO_DIR="$(<"$BASE_DIR/.repo-path")"

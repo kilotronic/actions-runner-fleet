@@ -2,7 +2,7 @@
 # Job-started hook: runs before each job on the self-hosted runner.
 # Set via ACTIONS_RUNNER_HOOK_JOB_STARTED in the runner's .env file.
 #
-# Three host concerns, none of which a workflow step can handle:
+# Host concerns, none of which a workflow step can handle:
 #
 # 1. Run the paired sidecars before the job starts — environment sampling
 #    and an optional chime (see hooks/_sidecars.sh).
@@ -11,6 +11,8 @@
 # 3. If this host opts into OrbStack via runners.toml
 #    (`container_runtime = "orbstack"`), recover a stopped or wedged daemon
 #    before GitHub sets up jobs.<name>.container.
+#
+# It also prints the kit's commit in the job log.
 
 HOOKS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="$(cd "$HOOKS/.." && pwd)"
@@ -30,8 +32,15 @@ RT="${CONTAINER_RUNTIME:-}"
 # shellcheck source=hooks/_sidecars.sh
 [[ -r "$HOOKS/_sidecars.sh" ]] && . "$HOOKS/_sidecars.sh" && run_sidecars started
 
-if [[ -z "$RT" && -f "$BASE/.repo-path" ]]; then
-  TOOLS="$(<"$BASE/.repo-path")"
+TOOLS=""
+[[ -f "$BASE/.repo-path" ]] && TOOLS="$(<"$BASE/.repo-path")"
+
+# Which kit this job ran under. Hosts update one by one, so while a kit change
+# spreads, comparing jobs before and after it needs this line in their logs.
+KIT="$([[ -n "$TOOLS" ]] && git -C "$TOOLS" rev-parse --short HEAD 2>/dev/null || true)"
+[[ -n "$KIT" ]] && echo "runner kit $KIT"
+
+if [[ -z "$RT" && -n "$TOOLS" ]]; then
   if [[ -f "$TOOLS/fleet_config.py" ]]; then
     RT="$(python3 "$TOOLS/fleet_config.py" --container-runtime 2>/dev/null || true)"
   fi

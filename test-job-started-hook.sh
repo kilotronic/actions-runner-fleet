@@ -17,6 +17,7 @@
 #   sidecars wired      -> every name in SIDECARS is really invoked, on BOTH
 #                          hooks, with the right event
 #   sidecar broken      -> a failing or missing sidecar changes nothing
+#   kit commit          -> printed in the job log; silent without a checkout
 #
 # Two failure shapes drive this file, both of which have actually happened here
 # and both of which are SILENT:
@@ -394,6 +395,25 @@ done
 TMPDIR=/tmp _run_completed "$SB"
 _assert job-tmp-guard "! [[ -s $SB/state/find-calls ]]" "refuses /tmp outright — no unlock or delete even attempted"
 _assert job-tmp-guard "[[ \$(cat $SB/rc) == 0 ]]" "exits 0"
+
+# 17. The job log names the kit's commit: hosts update one by one, so while a kit
+#     change spreads, only the log can say which one a job ran under.
+SB=$(_sandbox absent none)
+KIT="$SB/kit"
+mkdir -p "$KIT"
+for _var in $(compgen -e GIT_ || true); do unset "$_var"; done
+git -C "$KIT" init -q
+git -C "$KIT" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m kit
+KIT_COMMIT="$(git -C "$KIT" rev-parse --short HEAD)"
+echo "$KIT" >"$SB/.repo-path"
+ln -sf "$(command -v git)" "$SB/bin/git"
+_run "$SB"
+_assert kit-commit "grep -qx 'runner kit $KIT_COMMIT' $SB/out" "names the kit's commit"
+
+echo "$SB/gone" >"$SB/.repo-path"
+_run "$SB"
+_assert kit-commit "! grep -q 'runner kit' $SB/out && ! [[ -s $SB/err ]]" "says nothing without a checkout"
+_assert kit-commit "[[ \$(cat $SB/rc) == 0 ]]" "exits 0 without a checkout"
 
 if [[ $FAILURES -gt 0 ]]; then
   echo "$FAILURES assertion(s) failed"

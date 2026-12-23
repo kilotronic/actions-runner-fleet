@@ -20,7 +20,8 @@ neither signal here; `--install-timer` is a no-op rather than an error.
 
 Only idle runners are paused. A job already running is left alone. Runners
 this watchdog paused are resumed once neither condition holds, except any the
-load watchdog still has offline.
+load watchdog still has offline, and none during a maintenance hold
+(`load-watchdog.py --hold`).
 
 The battery clock is wall time, kept in the state file: it starts at the
 first tick that reads battery and stops at the first that reads anything
@@ -161,6 +162,7 @@ def decide(
     load_paused=(),
     battery_for=None,
     grace=BATTERY_GRACE_SECONDS,
+    held=False,
 ):
     """Decide what to pause/resume this tick. Pure: same inputs → same Plan.
 
@@ -171,6 +173,8 @@ def decide(
                  those here, or the two watchdogs fight
     battery_for  seconds this host has been on battery; None on AC, with no
                  battery, or with the battery condition opted out
+    held         True while load-watchdog.py --hold keeps the host off new
+                 jobs: resume nothing
 
     Either condition pauses. Resuming needs both released and the lid known
     to be open: an unreadable lid may be shut, so it resumes nothing.
@@ -178,8 +182,9 @@ def decide(
     paused, idle, load_paused = set(paused), set(idle), set(load_paused)
 
     if hold_reason(lid_closed, battery_for, grace=grace):
-        return Plan(to_pause=sorted(idle - paused), to_resume=[])
-    if lid_closed is None:
+        # Not the load watchdog's own either: it resumes none while this holds.
+        return Plan(to_pause=sorted(idle - paused - load_paused), to_resume=[])
+    if lid_closed is None or held:
         return Plan(to_pause=[], to_resume=[])
     return Plan(to_pause=[], to_resume=sorted(paused - load_paused))
 
@@ -256,11 +261,25 @@ def load_state():
         return [], None
 
 
-def save_state(paused, on_battery_since):
+def load_online_since():
+    """{runner id: when a paused one was first seen online}."""
+    try:
+        return dict(json.loads(STATE_FILE.read_text()).get("online_since", {}))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_state(paused, on_battery_since, online_since=None):
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     since = None if on_battery_since is None else round(on_battery_since)
     STATE_FILE.write_text(
-        json.dumps({"paused": sorted(paused), "on_battery_since": since})
+        json.dumps(
+            {
+                "paused": sorted(paused),
+                "on_battery_since": since,
+                "online_since": online_since or {},
+            }
+        )
     )
 
 
@@ -290,6 +309,12 @@ def tick(dry_run=False):
     paused, saved_since = load_state()
     power = read_power(saved_since, time.time())
     lw = _load_watchdog()
+    paused, online_since = runner_fleet.drop_online_again(
+        paused,
+        load_online_since(),
+        {rid for rid in paused if lw.service_active(rid)},
+        time.time(),
+    )
     runners = lw.discover_runners()
     workers = runner_fleet.worker_cmdlines()
     idle = {
@@ -303,6 +328,7 @@ def tick(dry_run=False):
         idle,
         load_paused=load_watchdog_paused(),
         battery_for=power.seconds,
+        held=lw.hold_until() is not None,
     )
 
     if dry_run:
@@ -321,9 +347,10 @@ def tick(dry_run=False):
     for rid in plan.to_resume:
         if lw.resume_service(rid):
             done_resume.append(rid)
+            online_since.pop(rid, None)
 
     new_paused = (set(paused) | set(done_pause)) - set(done_resume)
-    save_state(new_paused, power.since)
+    save_state(new_paused, power.since, online_since)
 
     if done_pause or done_resume:
         log(
@@ -383,6 +410,7 @@ def status():
         idle,
         load_paused=load_watchdog_paused(),
         battery_for=power.seconds,
+        held=lw.hold_until() is not None,
     )
     grace = _minutes(BATTERY_GRACE_SECONDS)
     print(f"lid_closed: {lid_closed}   (None = not a laptop / not macOS)")
