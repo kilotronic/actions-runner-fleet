@@ -213,6 +213,9 @@ branch the checkout is on, and it exits quietly, skipping convergence too, when
 that branch has no upstream or cannot fast-forward. A host left on a merged
 feature branch stops updating without an error.
 
+What a workflow has to do itself on hosts like these (browser tests, ports, time limits, canceled runs):
+[`docs/jobs-on-shared-hosts.md`](docs/jobs-on-shared-hosts.md).
+
 ## Taking a host off new jobs
 
 Before you work on a host (an update that needs a reboot, a disk to clear), hold it:
