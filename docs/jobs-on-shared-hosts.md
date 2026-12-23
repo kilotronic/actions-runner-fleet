@@ -12,10 +12,12 @@ comes from failures that looked like something else.
 
   ```sh
   sudo -E unshare --net -- sh -c \
-    'ip link set lo up && exec sudo -u "$1" -E env "PATH=$2" npm test' sh "$(id -un)" "$PATH"
+    'ip link set lo up && exec sudo -u "$1" -E env "PATH=$2" "TMPDIR=$3" npm test' \
+    sh "$(id -un)" "$PATH" "$TMPDIR"
   ```
 
-  Only `localhost` works in there, so install dependencies first. It needs passwordless `sudo`; without it, look for
+  Only `localhost` works in there, so install dependencies first. `sudo` drops `PATH` and `TMPDIR`
+  even with `-E`, so the command passes them on. It needs passwordless `sudo`; without it, look for
   that error, and for a container started 1 to 3 seconds before, before blaming the page.
 
 - **Start Chrome with `--password-store=basic` (Linux).** On a host with a desktop, Chrome asks the desktop's password
