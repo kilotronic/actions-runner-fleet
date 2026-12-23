@@ -162,7 +162,7 @@ before it plays.
 | `ollama_serve.py`                 | Opt-in: publish local ollama to the tailnet; tear down when the flag is off                                           |
 | `hooks/ensure-orbstack.sh`        | Four-state OrbStack recovery (healthy / down / slow / wedged)                                                         |
 | `install.sh` / `install-linux.sh` | Register runners, install load / lid / maintenance timers                                                             |
-| `status.sh`                       | Report runners, container runtime and (if present) a CI database container                                            |
+| `status.sh`                       | Report runners, free space, how long small writes take, container runtime and (if present) a CI database container    |
 | `runner-status.30s.py`            | SwiftBar menu bar plugin showing live fleet status (macOS)                                                            |
 | `install-menubar.sh`              | Install the SwiftBar plugin above                                                                                     |
 | `install-polkit-rule.sh`          | Opt-in: let the runner user hold logind sleep inhibitors (Linux)                                                      |
